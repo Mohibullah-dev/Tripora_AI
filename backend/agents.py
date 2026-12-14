@@ -7,6 +7,7 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=True)
 import difflib
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -233,6 +234,7 @@ class PlannerState(TypedDict, total=False):
     transport_note: str
     images: list[dict[str, str]]
     budget: dict[str, Any]
+    trip_cost_breakdown: dict[str, Any] | None
     itinerary_days: list[dict[str, Any]]
     trip_context: str
     map_route: list[list[float]]
@@ -1238,6 +1240,25 @@ def _guardrail(state: PlannerState) -> PlannerState:
     destination = _strip_admin_suffix((intent.destination or "").strip()) or ""
     if destination.casefold() in NON_DESTINATION_TERMS and intent_type != "advisory":
         destination = ""
+    if intent_type == "photos":
+        prior_dest = _clean_destination((state.get("prior_trip") or {}).get("destination")) or ""
+        known_prompt_city, _ = _known_places(prompt)
+        known_dest_city, _ = _known_places(destination)
+        if known_prompt_city:
+            destination = known_prompt_city
+        elif known_dest_city:
+            destination = known_dest_city
+        elif prior_dest and (
+            not destination
+            or re.search(
+                r"\b(hotel|resort|lodge|inn|motel|marriott|serena|pearl|continental|movenpick|avari|ramada|guest\s*house)\b",
+                destination,
+                re.I,
+            )
+        ):
+            destination = prior_dest
+        elif not destination and prior_dest:
+            destination = prior_dest
     days = intent.days if intent.days is not None else 3
     travelers = intent.travelers if intent.travelers is not None else 1
     forecast_days = intent.forecast_days
@@ -1478,7 +1499,11 @@ def _fallback_image_search(
         category_terms = {
             "Room": ("room", "interior", "bedroom", "suite", "bed"),
             "Exterior": ("exterior", "hotel", "building", "architecture", "facade"),
-            "Surroundings": ("landscape", "mountain", "valley", "scenery", "nature", "outdoors", "travel"),
+            "Surroundings": (
+                "landscape", "mountain", "valley", "scenery", "nature", "outdoors", "travel",
+                "landmark", "city", "architecture", "monument", "mosque", "fort", "beach",
+                "coast", "park", "skyline", "attraction", "tourism", "street", "harbor", "pakistan",
+            ),
         }.get(category, ())
         for item in openverse.get("results", []):
             image_url = item.get("thumbnail") or item.get("url")
@@ -1598,7 +1623,8 @@ def _research(state: PlannerState) -> PlannerState:
     key = _key("TAVILY_API_KEY")
     is_photo_request = state.get("intent_type") == "photos"
     prompt = state.get("prompt", "")
-    destination = state.get("destination", "")
+    destination = _strip_admin_suffix(state.get("destination", "")) or ""
+    prior_destination = _clean_destination((state.get("prior_trip") or {}).get("destination")) or ""
     state["research"] = []
     state["images"] = []
     subject = re.sub(
@@ -1608,16 +1634,42 @@ def _research(state: PlannerState) -> PlannerState:
         prompt,
         flags=re.IGNORECASE,
     )
+    subject = re.sub(r"\s+\b(?:in|at|near)\b\s+", " ", f" {subject} ", flags=re.IGNORECASE)
     subject = " ".join(subject.split()) or destination or prompt
-    location = destination or subject
-    if destination.casefold() == "gulmit":
-        location = "Hunza Pakistan"
+
+    known_from_dest, _ = _known_places(destination)
+    known_from_prompt, _ = _known_places(prompt)
+    city = known_from_dest or known_from_prompt or ""
+    if not city:
+        is_hotel_only_dest = bool(
+            destination
+            and re.search(
+                r"\b(hotel|resort|lodge|inn|motel|marriott|serena|pearl|continental|movenpick|avari|ramada|guest\s*house)\b",
+                destination,
+                re.I,
+            )
+        )
+        if is_hotel_only_dest and prior_destination:
+            city = prior_destination
+        else:
+            city = destination or prior_destination
+    city = _strip_admin_suffix(city) or city
+    location = city or subject
 
     if key and is_photo_request:
+        subject_has_city = bool(city and re.search(rf"\b{re.escape(city)}\b", subject, re.IGNORECASE))
+        query_prefix = f"{subject} Pakistan" if (not city or subject_has_city) else f"{subject} {city} Pakistan"
+        room_query = f"{query_prefix} hotel room interior photos".strip()
+        exterior_query = f"{query_prefix} hotel exterior building photos".strip()
+        surroundings_query = (
+            f"{city} Pakistan city landmarks attractions surroundings photos"
+            if city
+            else f"{subject} Pakistan surroundings"
+        )
         searches = (
-            (f"{subject} hotel room interior photos", "Room"),
-            (f"{subject} hotel exterior photos", "Exterior"),
-            (f"{location} Hunza Pakistan scenery landscape photos", "Surroundings"),
+            (room_query, "Room"),
+            (exterior_query, "Exterior"),
+            (surroundings_query, "Surroundings"),
         )
         with ThreadPoolExecutor(max_workers=3) as executor:
             results = executor.map(
@@ -1655,14 +1707,17 @@ def _research(state: PlannerState) -> PlannerState:
             _log_provider_failure("Tavily research", exc)
 
     if is_photo_request and len(state["images"]) < 3:
-        location_terms = tuple(
-            word.casefold()
-            for word in re.findall(r"[a-zA-Z]{4,}", location)
-        )
+        fallback_city = city or subject
+        location_terms_list = list(re.findall(r"[a-zA-Z]{4,}", fallback_city.casefold()))
+        if city.casefold() == "gulmit":
+            location_terms_list.extend(["hunza", "pakistan"])
+        elif city:
+            location_terms_list.append("pakistan")
+        location_terms = tuple(dict.fromkeys(location_terms_list))
         image_searches = (
-            (f"{location} hotel room", "Room"),
-            (f"{location} hotel", "Exterior"),
-            (f"{destination} Pakistan", "Surroundings"),
+            (f"{fallback_city} Pakistan hotel room".strip(), "Room"),
+            (f"{fallback_city} Pakistan hotel".strip(), "Exterior"),
+            (f"{city} Pakistan landmarks attractions".strip() if city else f"{subject} Pakistan", "Surroundings"),
         )
         seen = {image["image_url"] for image in state["images"]}
         categories = {image.get("category") for image in state["images"]}
@@ -2368,6 +2423,8 @@ def _hotels(state: PlannerState) -> PlannerState:
                     hotel[field] = value
             if hotel.get("currency") == "PKR" and hotel.get("price_per_night") is not None and hotel.get("price_pkr") is None:
                 hotel["price_pkr"] = hotel["price_per_night"]
+            if hotel.get("price_per_night") is not None:
+                hotel.setdefault("tariff_source", f"{datetime.now().year} Live Search")
     researched_hotels = _extract_hotels_from_sources(state["destination"], search_sources)
     hotels_by_name: dict[str, dict[str, Any]] = {}
     for hotel in serpapi_hotels:
@@ -2665,6 +2722,7 @@ _ROUTE_CITY_ALIASES = {
     "lahore": "lahore",
     "sialkot": "sialkot",
     "islamabad": "islamabad",
+    "isb": "islamabad",
     "rawalpindi": "rawalpindi",
     "pindi": "rawalpindi",
     "hunza": "hunza",
@@ -2673,16 +2731,85 @@ _ROUTE_CITY_ALIASES = {
     "passu": "hunza",
     "gilgit": "gilgit",
     "skardu": "skardu",
+    "fairy meadows": "fairy meadows",
+    "raikot bridge": "raikot",
+    "raikot": "raikot",
+    "chilas": "chilas",
     "karachi": "karachi",
     "multan": "multan",
     "faisalabad": "faisalabad",
     "peshawar": "peshawar",
+    "hyderabad": "hyderabad",
+    "sukkur": "sukkur",
+    "bahawalpur": "bahawalpur",
     "swat": "swat",
     "mingora": "swat",
+    "kalam": "kalam",
+    "naran": "naran",
+    "kaghan": "kaghan",
+    "shogran": "shogran",
+    "chitral": "chitral",
+    "kumrat": "kumrat",
+    "dir": "dir",
+    "mardan": "mardan",
+    "mansehra": "mansehra",
     "murree": "murree",
     "abbottabad": "abbottabad",
     "quetta": "quetta",
+    "ziarat": "ziarat",
+    "gwadar": "gwadar",
+    "muzaffarabad": "muzaffarabad",
+    "neelum valley": "neelum valley",
+    "neelum": "neelum valley",
+    "arang kel": "arang kel",
+    "ratti gali": "ratti gali",
+    "azad kashmir": "azad kashmir",
 }
+
+_ROUTE_CITY_PATTERN = re.compile(
+    r"\b(" + "|".join(re.escape(alias) for alias in sorted(_ROUTE_CITY_ALIASES, key=len, reverse=True)) + r")\b",
+    re.IGNORECASE,
+)
+
+NORTHERN_DESTINATION_HUBS: dict[str, set[str]] = {
+    "fairy meadows": {"fairy meadows", "gilgit", "chilas", "raikot", "islamabad", "rawalpindi", "lahore"},
+    "hunza": {"hunza", "gulmit", "karimabad", "passu", "gilgit", "islamabad", "rawalpindi", "lahore"},
+    "gilgit": {"gilgit", "chilas", "islamabad", "rawalpindi", "lahore"},
+    "skardu": {"skardu", "gilgit", "islamabad", "rawalpindi", "lahore"},
+    "swat": {"swat", "mingora", "kalam", "mardan", "peshawar", "islamabad", "rawalpindi", "lahore"},
+    "kalam": {"kalam", "swat", "mingora", "mardan", "peshawar", "islamabad", "rawalpindi", "lahore"},
+    "naran": {"naran", "kaghan", "mansehra", "abbottabad", "islamabad", "rawalpindi", "lahore"},
+    "kaghan": {"kaghan", "naran", "mansehra", "abbottabad", "islamabad", "rawalpindi", "lahore"},
+    "shogran": {"shogran", "naran", "kaghan", "mansehra", "abbottabad", "islamabad", "rawalpindi", "lahore"},
+    "chitral": {"chitral", "dir", "peshawar", "islamabad", "rawalpindi", "lahore"},
+    "kumrat": {"kumrat", "dir", "swat", "peshawar", "islamabad", "rawalpindi", "lahore"},
+    "azad kashmir": {"azad kashmir", "neelum valley", "arang kel", "ratti gali", "muzaffarabad", "islamabad", "rawalpindi", "lahore"},
+    "neelum valley": {"neelum valley", "azad kashmir", "arang kel", "ratti gali", "muzaffarabad", "islamabad", "rawalpindi", "lahore"},
+    "muzaffarabad": {"muzaffarabad", "azad kashmir", "neelum valley", "islamabad", "rawalpindi", "lahore"},
+    "arang kel": {"arang kel", "neelum valley", "azad kashmir", "muzaffarabad", "islamabad", "rawalpindi", "lahore"},
+    "ratti gali": {"ratti gali", "neelum valley", "azad kashmir", "muzaffarabad", "islamabad", "rawalpindi", "lahore"},
+}
+
+NORTHERN_GATEWAY_ENDPOINTS: dict[str, set[str]] = {
+    "fairy meadows": {"fairy meadows", "gilgit", "chilas", "raikot"},
+    "hunza": {"hunza", "gilgit"},
+    "gilgit": {"gilgit", "chilas"},
+    "skardu": {"skardu", "gilgit"},
+    "swat": {"swat", "kalam"},
+    "kalam": {"kalam", "swat"},
+    "naran": {"naran", "kaghan", "mansehra", "abbottabad"},
+    "kaghan": {"kaghan", "naran", "mansehra", "abbottabad"},
+    "shogran": {"shogran", "naran", "kaghan", "mansehra", "abbottabad"},
+    "chitral": {"chitral", "dir"},
+    "kumrat": {"kumrat", "dir", "swat"},
+    "azad kashmir": {"azad kashmir", "neelum valley", "arang kel", "ratti gali", "muzaffarabad"},
+    "neelum valley": {"neelum valley", "azad kashmir", "arang kel", "ratti gali", "muzaffarabad"},
+    "muzaffarabad": {"muzaffarabad", "azad kashmir"},
+    "arang kel": {"arang kel", "neelum valley", "azad kashmir", "muzaffarabad"},
+    "ratti gali": {"ratti gali", "neelum valley", "azad kashmir", "muzaffarabad"},
+}
+
+_ORIGIN_ONLY_GATEWAY_HUBS = {"islamabad", "rawalpindi", "lahore", "peshawar", "mardan"}
 
 PAKISTAN_2026_BUS_BASELINES: dict[frozenset[str], dict[str, int]] = {
     frozenset({"sialkot", "lahore"}): {
@@ -2857,27 +2984,122 @@ PAKISTAN_2026_MODE_BASELINES: dict[str, dict[frozenset[str], int]] = {
 }
 
 
-def _extract_route_cities(origin: str, destination: str, route: str) -> tuple[str | None, str | None]:
-    def canonical_city(text: str) -> str | None:
-        lowered = text.casefold()
-        for alias, canonical in _ROUTE_CITY_ALIASES.items():
-            if re.search(rf"\b{re.escape(alias)}\b", lowered):
-                return canonical
+def _canonical_route_city(text: str | None) -> str | None:
+    if not text:
         return None
+    match = _ROUTE_CITY_PATTERN.search(text.casefold())
+    if not match:
+        return None
+    return _ROUTE_CITY_ALIASES.get(match.group(1).casefold())
 
-    o_city = canonical_city(origin) if origin else None
-    d_city = canonical_city(destination) if destination else None
+
+def _extract_cities_from_route(text: str) -> list[str]:
+    found: list[str] = []
+    for match in _ROUTE_CITY_PATTERN.finditer(text.casefold()):
+        mapped = _ROUTE_CITY_ALIASES.get(match.group(1).casefold())
+        if mapped and (not found or found[-1] != mapped):
+            found.append(mapped)
+    return found
+
+
+def _extract_route_cities(origin: str, destination: str, route: str) -> tuple[str | None, str | None]:
+    o_city = _canonical_route_city(origin) if origin else None
+    d_city = _canonical_route_city(destination) if destination else None
     if (not o_city or not d_city) and route:
-        found: list[str] = []
-        for match in re.finditer(r"[A-Za-z]+", route.casefold()):
-            mapped = _ROUTE_CITY_ALIASES.get(match.group(0))
-            if mapped and (not found or found[-1] != mapped):
-                found.append(mapped)
+        found = _extract_cities_from_route(route)
         if not o_city and len(found) >= 2:
             o_city = found[0]
         if not d_city and found:
             d_city = found[-1]
     return o_city, d_city
+
+
+def _same_route_city(first: str | None, second: str | None) -> bool:
+    if not first or not second:
+        return False
+    return first == second or {first, second} == {"islamabad", "rawalpindi"}
+
+
+def _filter_and_format_bus_route(
+    origin: str,
+    destination: str,
+    raw_route: Any,
+    source: dict[str, str],
+) -> str | None:
+    """Validate route relevance for the requested origin/destination and format multi-leg northern routes."""
+    o_canon = _canonical_route_city(origin)
+    d_canon = _canonical_route_city(destination)
+    northern_hubs = NORTHERN_DESTINATION_HUBS.get(d_canon) if d_canon else None
+    northern_endpoints = NORTHERN_GATEWAY_ENDPOINTS.get(d_canon) if d_canon else None
+    route_text = raw_route.strip() if isinstance(raw_route, str) else ""
+
+    if not route_text:
+        evidence = f"{source.get('title', '')} {source.get('content', '')}".casefold()
+        evidence_cities = _extract_cities_from_route(evidence)
+        if northern_hubs is not None:
+            has_dest_or_gateway = bool(
+                (destination and destination.casefold() in evidence)
+                or any(city in (northern_endpoints or set()) for city in evidence_cities)
+            )
+            if not has_dest_or_gateway:
+                return None
+            if destination and destination.casefold() in evidence:
+                return f"{origin} → {destination}" if origin else f"Islamabad → {destination}"
+            gateway = next((city for city in evidence_cities if city in (northern_endpoints or set())), None)
+            if gateway:
+                base = f"{origin} → {gateway.title()}" if origin else f"Islamabad → {gateway.title()}"
+                return f"{base} (Connecting to {destination})"
+            return None
+        if destination and destination.casefold() not in evidence and not (d_canon and d_canon in evidence_cities):
+            return None
+        return f"{origin} → {destination}" if origin else f"Islamabad → {destination}"
+
+    normalized_route = re.sub(r"\s*(?:->|to)\s*", " → ", route_text, flags=re.IGNORECASE)
+    normalized_route = re.sub(r"\s+", " ", normalized_route).strip()
+    route_cities = _extract_cities_from_route(normalized_route)
+    r_origin, r_dest = _extract_route_cities("", "", normalized_route)
+
+    if northern_hubs is not None:
+        if route_cities:
+            allowed_cities = set(northern_hubs)
+            if o_canon:
+                allowed_cities.add(o_canon)
+                if o_canon in {"islamabad", "rawalpindi"}:
+                    allowed_cities.update({"islamabad", "rawalpindi"})
+            if any(city not in allowed_cities for city in route_cities):
+                return None
+            if r_dest and r_dest not in (northern_endpoints or set()):
+                return None
+            if o_canon and r_origin:
+                if not _same_route_city(r_origin, o_canon):
+                    direct_way_hubs = (northern_hubs & _ORIGIN_ONLY_GATEWAY_HUBS) | (northern_endpoints or set())
+                    if o_canon in {"islamabad", "rawalpindi"}:
+                        direct_way_hubs = direct_way_hubs - {"lahore"}
+                    if r_origin not in direct_way_hubs:
+                        return None
+        elif destination and destination.casefold() not in normalized_route.casefold():
+            return None
+
+        has_dest_name = bool(
+            (destination and destination.casefold() in normalized_route.casefold())
+            or (d_canon and d_canon in route_cities)
+        )
+        if destination and not has_dest_name:
+            return f"{normalized_route} (Connecting to {destination})"
+        return normalized_route
+
+    # Standard (non-northern) destination filtering
+    if route_cities:
+        if d_canon and r_dest and not _same_route_city(r_dest, d_canon):
+            return None
+        if not d_canon and destination and destination.casefold() not in normalized_route.casefold():
+            return None
+        if o_canon and r_origin and not _same_route_city(r_origin, o_canon):
+            return None
+    elif destination and destination.casefold() not in normalized_route.casefold():
+        return None
+
+    return normalized_route
 
 
 def _apply_2026_bus_fare_sanity(
@@ -2890,6 +3112,13 @@ def _apply_2026_bus_fare_sanity(
     o_city, d_city = _extract_route_cities(origin, destination, route)
     if o_city and d_city and o_city != d_city:
         route_table = PAKISTAN_2026_BUS_BASELINES.get(frozenset({o_city, d_city}))
+        if route_table is None:
+            route_cities = _extract_cities_from_route(route)
+            for candidate_city in reversed(route_cities):
+                if candidate_city != o_city:
+                    route_table = PAKISTAN_2026_BUS_BASELINES.get(frozenset({o_city, candidate_city}))
+                    if route_table:
+                        break
         if route_table:
             baseline = route_table.get(operator_key, route_table.get("default"))
             if baseline and (fare is None or fare < baseline * 0.75):
@@ -2943,9 +3172,13 @@ def _bus_transport(state: PlannerState) -> PlannerState:
         f"Skyways Niazi Express Bilal Travels ticket price {route_query} {current_year} Bookkaru Sastaticket",
         f"NATCO Road Master ticket price {route_query} {current_year} Bookkaru Sastaticket",
     ]
-    if destination.casefold() in {"hunza", "gulmit", "karimabad", "gilgit", "skardu"}:
+    d_canon = _canonical_route_city(destination)
+    if d_canon in NORTHERN_DESTINATION_HUBS:
+        gateways = " ".join(
+            sorted(city.title() for city in (NORTHERN_GATEWAY_ENDPOINTS.get(d_canon, set()) - {d_canon}))[:3]
+        )
         queries.append(
-            f"Daewoo Express Faisal Movers NATCO ticket price Islamabad Lahore to {destination} Gilgit {current_year} Bookkaru Sastaticket"
+            f"Daewoo Express Faisal Movers NATCO ticket price Islamabad Lahore to {destination} {gateways} {current_year} Bookkaru Sastaticket".strip()
         )
 
     def search(query: str) -> list[dict[str, str]]:
@@ -2993,8 +3226,9 @@ def _bus_transport(state: PlannerState) -> PlannerState:
         f"Extract ONLY current {current_year} PKR ticket prices from the snippets. Ignore any outdated 2023/2024 fares "
         f"if newer {current_year} fares exist. "
         "Set fare_per_seat_pkr to null unless a PKR/Rs fare appears in a supplied source. "
-        "For northern destinations (such as Hunza or Skardu), include a multi-leg route (such as Islamabad → Gilgit → Hunza "
-        "or Lahore → Gilgit → Hunza) when supported by the sources. Use null for unsupported text fields. Do not include booking links."
+        "For northern destinations (such as Hunza, Skardu, or Fairy Meadows), include a multi-leg route (such as Islamabad → Gilgit → Hunza "
+        "or Islamabad → Gilgit) when supported by the sources. Do NOT include unrelated intercity routes (such as Multan, Karachi, Quetta, "
+        "Hyderabad, Sukkur, or Bahawalpur) when the requested destination is elsewhere. Use null for unsupported text fields. Do not include booking links."
     )
     user_prompt = json.dumps(
         {
@@ -3054,11 +3288,9 @@ def _bus_transport(state: PlannerState) -> PlannerState:
         if not operator_key or source is None:
             continue
         fare = _extract_verified_bus_fare(item.get("fare_per_seat_pkr"), source)
-        route = item.get("route")
-        if not isinstance(route, str) or not route.strip():
-            route = f"{origin} → {destination}" if origin else f"Islamabad → {destination}"
-        if destination and destination.casefold() not in route.casefold():
-            route = f"{origin} → {destination}" if origin else f"{route.strip()} → {destination}"
+        route = _filter_and_format_bus_route(origin, destination, item.get("route"), source)
+        if not route:
+            continue
         fare, tariff_source = _apply_2026_bus_fare_sanity(origin, destination, route, operator_key, fare)
         dedupe_key = (operator_key, re.sub(r"\s+", " ", route.casefold()).strip())
         if dedupe_key in seen_operator_routes:
@@ -3438,9 +3670,7 @@ def _transport_estimate(state: PlannerState, mode: str) -> dict[str, Any]:
         return unavailable
 
 
-def _budget(state: PlannerState) -> PlannerState:
-    if not state.get("currency_requested"):
-        return state
+def _fetch_pkr_exchange_rates() -> dict[str, float]:
     key = _key("EXCHANGE_RATE_API_KEY")
     currency_data: dict[str, Any] = {}
     if key:
@@ -3460,6 +3690,13 @@ def _budget(state: PlannerState) -> PlannerState:
             rate = None
         if rate is not None and rate > 0:
             clean_rates[currency] = rate
+    return clean_rates
+
+
+def _budget(state: PlannerState) -> PlannerState:
+    if not state.get("currency_requested"):
+        return state
+    clean_rates = _fetch_pkr_exchange_rates()
     conversion = re.search(
         r"([\d,]+(?:\.\d+)?)\s*(PKR|USD|AED)\s*(?:to|into|in)\s*(PKR|USD|AED)\b",
         state.get("prompt", ""),
@@ -3605,6 +3842,337 @@ def _validated_itinerary(response_text: str, trip_days: int) -> ItineraryPlan:
     return itinerary
 
 
+PAKISTAN_CITY_PAIR_KM: dict[frozenset[str], int] = {
+    frozenset({"islamabad", "hunza"}): 600,
+    frozenset({"rawalpindi", "hunza"}): 600,
+    frozenset({"lahore", "hunza"}): 920,
+    frozenset({"karachi", "hunza"}): 1850,
+    frozenset({"islamabad", "gilgit"}): 510,
+    frozenset({"rawalpindi", "gilgit"}): 510,
+    frozenset({"lahore", "gilgit"}): 830,
+    frozenset({"islamabad", "fairy meadows"}): 460,
+    frozenset({"rawalpindi", "fairy meadows"}): 460,
+    frozenset({"lahore", "fairy meadows"}): 780,
+    frozenset({"islamabad", "skardu"}): 620,
+    frozenset({"rawalpindi", "skardu"}): 620,
+    frozenset({"lahore", "skardu"}): 940,
+    frozenset({"islamabad", "swat"}): 260,
+    frozenset({"lahore", "swat"}): 540,
+    frozenset({"islamabad", "naran"}): 280,
+    frozenset({"lahore", "naran"}): 580,
+    frozenset({"islamabad", "kaghan"}): 260,
+    frozenset({"lahore", "kaghan"}): 560,
+    frozenset({"islamabad", "chitral"}): 410,
+    frozenset({"lahore", "chitral"}): 710,
+    frozenset({"islamabad", "muzaffarabad"}): 140,
+    frozenset({"lahore", "muzaffarabad"}): 460,
+    frozenset({"islamabad", "neelum valley"}): 220,
+    frozenset({"lahore", "neelum valley"}): 540,
+    frozenset({"islamabad", "azad kashmir"}): 200,
+    frozenset({"lahore", "azad kashmir"}): 500,
+    frozenset({"islamabad", "murree"}): 65,
+    frozenset({"lahore", "murree"}): 420,
+    frozenset({"lahore", "islamabad"}): 380,
+    frozenset({"lahore", "rawalpindi"}): 370,
+    frozenset({"sialkot", "lahore"}): 130,
+    frozenset({"sialkot", "islamabad"}): 240,
+    frozenset({"lahore", "karachi"}): 1210,
+    frozenset({"islamabad", "karachi"}): 1410,
+    frozenset({"lahore", "multan"}): 340,
+    frozenset({"islamabad", "multan"}): 540,
+    frozenset({"lahore", "peshawar"}): 520,
+    frozenset({"islamabad", "peshawar"}): 185,
+    frozenset({"quetta", "karachi"}): 690,
+    frozenset({"quetta", "lahore"}): 940,
+    frozenset({"quetta", "islamabad"}): 880,
+    frozenset({"karachi", "gwadar"}): 630,
+}
+
+
+def _detect_travel_style(prompt: str) -> str:
+    lowered = (prompt or "").casefold()
+    if re.search(
+        r"\b(luxury|luxurious|5\s*star|five\s*star|mehnga|mehenga|vip|premium|deluxe)\b",
+        lowered,
+    ):
+        return "luxury"
+    if re.search(
+        r"\b(budget|cheap|cheapest|sasta|sasti|sastay|low[- ]cost|affordable|economical|economy|backpacker|kam\s+budget)\b",
+        lowered,
+    ):
+        return "budget"
+    return "standard"
+
+
+def _calculate_trip_cost(state: PlannerState) -> dict[str, Any]:
+    days = max(1, _coerce_int(state.get("days"), 3))
+    nights = max(1, days - 1)
+    travelers = max(1, _coerce_int(state.get("travelers"), 1))
+    rooms = math.ceil(travelers / 2)
+    origin = (_strip_admin_suffix(state.get("origin")) or state.get("origin") or "").strip()
+    destination = (_strip_admin_suffix(state.get("destination")) or state.get("destination") or "").strip()
+    o_canon = _canonical_route_city(origin)
+    d_canon = _canonical_route_city(destination)
+    style = _detect_travel_style(state.get("prompt", ""))
+
+    existing_rates = (state.get("budget") or {}).get("exchange_rates")
+    if isinstance(existing_rates, dict) and len(existing_rates) > 1:
+        clean_rates = existing_rates
+    else:
+        clean_rates = _fetch_pkr_exchange_rates()
+
+    valid_modes = {"bus", "train", "airplane", "own_car", "rental_car"}
+    raw_mode = state.get("transport_mode")
+    selected_transport_mode = raw_mode if raw_mode in valid_modes else "bus"
+
+    bus_options = [
+        opt for opt in (state.get("bus_options") or [])
+        if isinstance(opt, dict) and isinstance(opt.get("fare_per_seat_pkr"), (int, float)) and opt["fare_per_seat_pkr"] > 0
+    ]
+    transport_est = state.get("transport_estimate") if isinstance(state.get("transport_estimate"), dict) else {}
+    flight_quotes = [
+        q for q in (state.get("flight_quotes") or [])
+        if isinstance(q, dict) and q.get("total_amount") is not None
+    ]
+
+    # 1. Pre-calculate per-trip PKR totals for all 5 transport modes
+    effective_origin = o_canon or "islamabad"
+    bus_is_estimated = True
+    bus_label = "Bus Estimate"
+    if bus_options:
+        best_bus = min(bus_options, key=lambda o: float(o["fare_per_seat_pkr"]))
+        bus_cost_pkr = round(float(best_bus["fare_per_seat_pkr"]) * travelers)
+        bus_label = f"Bus ({best_bus.get('route') or destination})"
+        bus_is_estimated = False
+    elif (
+        transport_est.get("mode") == "bus"
+        and isinstance(transport_est.get("estimated_cost_min"), (int, float))
+        and transport_est["estimated_cost_min"] > 0
+        and transport_est.get("currency") in {None, "PKR"}
+    ):
+        bus_cost_pkr = round(float(transport_est["estimated_cost_min"]) * travelers)
+        bus_label = f"Bus ({origin + ' to ' if origin else ''}{destination})"
+        bus_is_estimated = False
+    else:
+        bus_table = None
+        if d_canon:
+            bus_table = PAKISTAN_2026_BUS_BASELINES.get(frozenset({effective_origin, d_canon}))
+            if bus_table is None and d_canon == "fairy meadows":
+                bus_table = PAKISTAN_2026_BUS_BASELINES.get(frozenset({effective_origin, "gilgit"}))
+        if bus_table:
+            bus_cost_pkr = round(float(bus_table["default"]) * travelers)
+        else:
+            bus_cost_pkr = round((4500 if d_canon in NORTHERN_DESTINATION_HUBS else 2500) * travelers)
+
+    train_is_estimated = True
+    train_label = "Train Estimate"
+    if (
+        transport_est.get("mode") == "train"
+        and isinstance(transport_est.get("estimated_cost_min"), (int, float))
+        and transport_est["estimated_cost_min"] > 0
+        and transport_est.get("currency") in {None, "PKR"}
+    ):
+        train_cost_pkr = round(float(transport_est["estimated_cost_min"]) * travelers)
+        train_label = f"Train ({origin + ' to ' if origin else ''}{destination})"
+        train_is_estimated = False
+    else:
+        train_origin = o_canon or "lahore"
+        train_base = PAKISTAN_2026_MODE_BASELINES["train"].get(frozenset({train_origin, d_canon or ""}))
+        if train_base is None and d_canon in NORTHERN_DESTINATION_HUBS:
+            train_base = PAKISTAN_2026_MODE_BASELINES["train"].get(frozenset({train_origin, "rawalpindi"}))
+        if train_base:
+            train_cost_pkr = round(float(train_base) * travelers)
+        else:
+            train_cost_pkr = round((3500 if d_canon in NORTHERN_DESTINATION_HUBS else 2200) * travelers)
+
+    airplane_is_estimated = True
+    airplane_label = "Airplane Estimate"
+    if flight_quotes:
+        fallback_fx = {"USD": 278.0, "AED": 76.0, "EUR": 300.0, "GBP": 350.0}
+
+        def flight_pkr(quote: dict[str, Any]) -> float | None:
+            try:
+                amount = float(quote["total_amount"])
+            except (TypeError, ValueError):
+                return None
+            if amount <= 0:
+                return None
+            curr = str(quote.get("currency") or "PKR").upper()
+            if curr == "PKR":
+                return amount
+            rate = clean_rates.get(curr)
+            if rate and rate > 0:
+                return amount / rate
+            if curr in fallback_fx:
+                return amount * fallback_fx[curr]
+            return None
+
+        priced_flights = [(flight_pkr(q), q) for q in flight_quotes]
+        priced_flights = [(val, q) for val, q in priced_flights if val is not None]
+        if priced_flights:
+            best_amount, best_flight = min(priced_flights, key=lambda pair: pair[0])
+            quoted_pax = min(travelers, 9)
+            airplane_cost_pkr = round((best_amount / max(1, quoted_pax)) * travelers)
+            airplane_label = f"Flight ({best_flight.get('airline') or 'Airline'})"
+            airplane_is_estimated = False
+        else:
+            airplane_cost_pkr = round(22000 * travelers)
+    elif (
+        transport_est.get("mode") == "airplane"
+        and isinstance(transport_est.get("estimated_cost_min"), (int, float))
+        and transport_est["estimated_cost_min"] > 0
+        and transport_est.get("currency") in {None, "PKR"}
+    ):
+        airplane_cost_pkr = round(float(transport_est["estimated_cost_min"]) * travelers)
+        airplane_label = f"Flight ({origin + ' to ' if origin else ''}{destination})"
+        airplane_is_estimated = False
+    else:
+        air_base = PAKISTAN_2026_MODE_BASELINES["airplane"].get(frozenset({effective_origin, d_canon or ""}))
+        if air_base is None and d_canon == "fairy meadows":
+            air_base = PAKISTAN_2026_MODE_BASELINES["airplane"].get(frozenset({effective_origin, "gilgit"}))
+        if air_base is None and d_canon in NORTHERN_DESTINATION_HUBS:
+            air_base = PAKISTAN_2026_MODE_BASELINES["airplane"].get(frozenset({"islamabad", d_canon})) or 22000
+        airplane_cost_pkr = round(float(air_base or 22000) * travelers)
+
+    est_distance = transport_est.get("distance_km")
+    if isinstance(est_distance, (int, float)) and est_distance > 0:
+        route_distance_km = float(est_distance)
+    else:
+        route_distance_km = float(
+            PAKISTAN_CITY_PAIR_KM.get(frozenset({effective_origin, d_canon or ""}))
+            or (480 if d_canon in NORTHERN_DESTINATION_HUBS else 320)
+        )
+    own_car_cost_pkr = round(route_distance_km * 2 * 28)
+    rental_car_cost_pkr = round((6500 * days) + own_car_cost_pkr)
+
+    transport_options_pkr = {
+        "bus": bus_cost_pkr,
+        "train": train_cost_pkr,
+        "airplane": airplane_cost_pkr,
+        "own_car": own_car_cost_pkr,
+        "rental_car": rental_car_cost_pkr,
+    }
+    mode_labels = {
+        "bus": bus_label,
+        "train": train_label,
+        "airplane": airplane_label,
+        "own_car": f"Own Car Fuel (~{round(route_distance_km * 2):,} km round-trip)",
+        "rental_car": f"Rental Car ({days}d + fuel)",
+    }
+    mode_estimated_flags = {
+        "bus": bus_is_estimated,
+        "train": train_is_estimated,
+        "airplane": airplane_is_estimated,
+        "own_car": True,
+        "rental_car": True,
+    }
+    transport_cost_pkr = transport_options_pkr[selected_transport_mode]
+    transport_label = mode_labels[selected_transport_mode]
+    transport_is_estimated = mode_estimated_flags[selected_transport_mode]
+
+    # 2. Hotel cost tiers
+    verified_rates: list[float] = []
+    for hotel in state.get("hotels") or []:
+        if not isinstance(hotel, dict):
+            continue
+        raw_rate = hotel.get("price_pkr")
+        if raw_rate is None and hotel.get("currency") == "PKR":
+            raw_rate = hotel.get("price_per_night")
+        if isinstance(raw_rate, (int, float)) and raw_rate > 0:
+            verified_rates.append(float(raw_rate))
+
+    if verified_rates:
+        standard_nightly = min(verified_rates)
+        luxury_nightly = max(max(verified_rates), 22000.0)
+        standard_hotel_estimated = False
+    else:
+        standard_nightly = 7500.0
+        luxury_nightly = 22000.0
+        standard_hotel_estimated = True
+
+    budget_nightly = 3500.0
+    hotel_tiers_pkr = {
+        "budget": round(budget_nightly * nights * rooms),
+        "standard": round(standard_nightly * nights * rooms),
+        "luxury": round(luxury_nightly * nights * rooms),
+    }
+    selected_hotel_tier = style
+    hotel_cost_pkr = hotel_tiers_pkr[selected_hotel_tier]
+    nightly_rate = hotel_cost_pkr / max(1, nights * rooms)
+    hotel_is_estimated = standard_hotel_estimated if selected_hotel_tier == "standard" else True
+
+    # 3. Local transport / jeep & entry fees
+    if d_canon in {
+        "fairy meadows", "naran", "kaghan", "kumrat", "ratti gali",
+        "arang kel", "neelum valley", "azad kashmir", "skardu",
+    }:
+        daily_local_per_traveler = 2500
+    elif d_canon in NORTHERN_DESTINATION_HUBS:
+        daily_local_per_traveler = 2000
+    else:
+        daily_local_per_traveler = 1000
+    local_transport_and_entry_pkr = round(daily_local_per_traveler * days * travelers)
+
+    # 4. Food & dining tiers
+    food_tiers_pkr = {
+        "budget": round(1000 * days * travelers),
+        "standard": round(2000 * days * travelers),
+        "luxury": round(4500 * days * travelers),
+    }
+    selected_food_tier = style
+    food_and_contingency_pkr = food_tiers_pkr[selected_food_tier]
+
+    total_estimated_pkr = (
+        transport_cost_pkr
+        + hotel_cost_pkr
+        + local_transport_and_entry_pkr
+        + food_and_contingency_pkr
+    )
+    user_budget_pkr = state.get("budget_pkr")
+    within_budget = (
+        total_estimated_pkr <= float(user_budget_pkr)
+        if isinstance(user_budget_pkr, (int, float)) and user_budget_pkr > 0
+        else None
+    )
+    total_estimated_usd = (
+        round(total_estimated_pkr * clean_rates["USD"], 2)
+        if "USD" in clean_rates
+        else None
+    )
+    total_estimated_aed = (
+        round(total_estimated_pkr * clean_rates["AED"], 2)
+        if "AED" in clean_rates
+        else None
+    )
+    return {
+        "days": days,
+        "nights": nights,
+        "travelers": travelers,
+        "rooms": rooms,
+        "destination": destination,
+        "selected_transport_mode": selected_transport_mode,
+        "transport_options_pkr": transport_options_pkr,
+        "transport_cost_pkr": transport_cost_pkr,
+        "transport_label": transport_label,
+        "transport_is_estimated": transport_is_estimated,
+        "selected_hotel_tier": selected_hotel_tier,
+        "hotel_tiers_pkr": hotel_tiers_pkr,
+        "hotel_cost_pkr": hotel_cost_pkr,
+        "hotel_nightly_pkr": round(nightly_rate),
+        "hotel_is_estimated": hotel_is_estimated,
+        "local_transport_and_entry_pkr": local_transport_and_entry_pkr,
+        "selected_food_tier": selected_food_tier,
+        "food_tiers_pkr": food_tiers_pkr,
+        "food_and_contingency_pkr": food_and_contingency_pkr,
+        "total_estimated_pkr": total_estimated_pkr,
+        "user_budget_pkr": user_budget_pkr,
+        "within_budget": within_budget,
+        "exchange_rates": clean_rates,
+        "total_estimated_usd": total_estimated_usd,
+        "total_estimated_aed": total_estimated_aed,
+    }
+
+
 def _itinerary(state: PlannerState) -> PlannerState:
     trip_days = _coerce_int(state.get("days"), 3)
     places = state.get("places", [])
@@ -3710,6 +4278,8 @@ def _itinerary(state: PlannerState) -> PlannerState:
             "note": day.note or "",
         })
     state["itinerary_days"] = itinerary_days
+    if state.get("intent_type", "full_trip") == "full_trip":
+        state["trip_cost_breakdown"] = _calculate_trip_cost(state)
     state["trip_context"] = json.dumps({
         "destination": destination,
         "days": state.get("days"),
@@ -4032,6 +4602,7 @@ def _format_plan(result: dict[str, Any]) -> dict[str, Any]:
         "hotels_available": result.get("hotels_available", False),
         "weather": result.get("weather"),
         "budget": result.get("budget", {}),
+        "trip_cost_breakdown": result.get("trip_cost_breakdown"),
         "currency_requested": result.get("currency_requested", False),
         "transport_mode": result.get("transport_mode"),
         "needs_transport_mode": result.get("needs_transport_mode", False),

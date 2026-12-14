@@ -1415,6 +1415,8 @@ class GuardrailTests(unittest.TestCase):
                 return {"list": []}
             if "routing" in url:
                 return {"features": []}
+            if "exchangerate-api" in url:
+                return {"conversion_rates": {"USD": 0.0036, "AED": 0.0132}}
             self.fail(f"Unexpected HTTP call: {url}")
 
         llm_responses = [
@@ -1597,6 +1599,207 @@ class GuardrailTests(unittest.TestCase):
             [(opt["operator"], opt["fare_per_seat_pkr"]) for opt in result["bus_options"]],
             [("Daewoo Express", 4200.0), ("Faisal Movers", 3800.0)],
         )
+
+    def test_northern_bus_route_filtering_rejects_unrelated_cities_and_formats_connecting_routes(self):
+        gilgit_url = "https://example.test/natco-isb-gilgit"
+        multan_url = "https://example.test/daewoo-isb-multan"
+        karachi_url = "https://example.test/faisal-isb-karachi"
+        tavily_payload = {
+            "results": [
+                {
+                    "title": "NATCO Islamabad to Gilgit 2026 Fare",
+                    "url": gilgit_url,
+                    "content": "NATCO Islamabad to Gilgit bus ticket price PKR 4,800.",
+                },
+                {
+                    "title": "Daewoo Islamabad to Multan 2026 Fare",
+                    "url": multan_url,
+                    "content": "Daewoo Express Islamabad to Multan bus ticket price PKR 2,400.",
+                },
+                {
+                    "title": "Faisal Movers Islamabad to Karachi 2026 Fare",
+                    "url": karachi_url,
+                    "content": "Faisal Movers Islamabad to Karachi bus ticket price PKR 8,500.",
+                },
+            ]
+        }
+        llm_result = json.dumps({
+            "bus_options": [
+                {
+                    "operator": "NATCO",
+                    "route": "Islamabad → Gilgit",
+                    "bus_class": "Coaster",
+                    "fare_per_seat_pkr": 4800,
+                    "source_url": gilgit_url,
+                },
+                {
+                    "operator": "Daewoo Express",
+                    "route": "Islamabad → Multan",
+                    "bus_class": "Luxury",
+                    "fare_per_seat_pkr": 2400,
+                    "source_url": multan_url,
+                },
+                {
+                    "operator": "Faisal Movers",
+                    "route": "Islamabad → Karachi",
+                    "bus_class": "Executive",
+                    "fare_per_seat_pkr": 8500,
+                    "source_url": karachi_url,
+                },
+            ],
+            "bus_message": "Routes found.",
+        })
+        state = {
+            "prompt": "Bus options for Fairy Meadows",
+            "destination": "Fairy Meadows",
+            "travelers": 2,
+            "language": "english",
+        }
+        with (
+            patch.dict(os.environ, {"TAVILY_API_KEY": "test-key"}),
+            patch("agents._http_json", return_value=tavily_payload),
+            patch("agents._call_llm", return_value=llm_result),
+        ):
+            result = _bus_transport(state)
+
+        self.assertEqual(len(result["bus_options"]), 1)
+        self.assertEqual(result["bus_options"][0]["operator"], "NATCO")
+        self.assertEqual(result["bus_options"][0]["route"], "Islamabad → Gilgit (Connecting to Fairy Meadows)")
+
+    def test_calculate_trip_cost_breakdown_with_verified_and_estimated_rates(self):
+        from agents import _calculate_trip_cost
+
+        state = {
+            "destination": "Fairy Meadows",
+            "days": 4,
+            "travelers": 3,
+            "budget_pkr": 80000,
+            "bus_options": [
+                {"operator": "NATCO", "route": "Islamabad → Gilgit (Connecting to Fairy Meadows)", "fare_per_seat_pkr": 4800},
+                {"operator": "Faisal Movers", "route": "Islamabad → Gilgit (Connecting to Fairy Meadows)", "fare_per_seat_pkr": 5200},
+            ],
+            "hotels": [],
+        }
+        with (
+            patch.dict(os.environ, {"EXCHANGE_RATE_API_KEY": "test-key"}),
+            patch("agents._http_json", return_value={"conversion_rates": {"USD": 0.0036, "AED": 0.0132}}),
+        ):
+            breakdown = _calculate_trip_cost(state)
+
+        self.assertEqual(breakdown["days"], 4)
+        self.assertEqual(breakdown["nights"], 3)
+        self.assertEqual(breakdown["travelers"], 3)
+        self.assertEqual(breakdown["rooms"], 2)
+        self.assertEqual(breakdown["selected_transport_mode"], "bus")
+        self.assertEqual(breakdown["selected_hotel_tier"], "standard")
+        self.assertEqual(breakdown["selected_food_tier"], "standard")
+        self.assertEqual(breakdown["transport_cost_pkr"], 4800 * 3)
+        self.assertFalse(breakdown["transport_is_estimated"])
+        self.assertEqual(breakdown["hotel_cost_pkr"], 7500 * 3 * 2)
+        self.assertTrue(breakdown["hotel_is_estimated"])
+        self.assertEqual(breakdown["local_transport_and_entry_pkr"], 2500 * 4 * 3)
+        self.assertEqual(breakdown["food_and_contingency_pkr"], 2000 * 4 * 3)
+        expected_total = 4800 * 3 + 7500 * 3 * 2 + 2500 * 4 * 3 + 2000 * 4 * 3
+        self.assertEqual(breakdown["total_estimated_pkr"], expected_total)
+        self.assertFalse(breakdown["within_budget"])
+        self.assertEqual(breakdown["total_estimated_usd"], round(expected_total * 0.0036, 2))
+        self.assertEqual(breakdown["total_estimated_aed"], round(expected_total * 0.0132, 2))
+        self.assertEqual(
+            set(breakdown["transport_options_pkr"]),
+            {"bus", "train", "airplane", "own_car", "rental_car"},
+        )
+        self.assertEqual(
+            breakdown["hotel_tiers_pkr"],
+            {"budget": 3500 * 3 * 2, "standard": 7500 * 3 * 2, "luxury": 22000 * 3 * 2},
+        )
+        self.assertEqual(
+            breakdown["food_tiers_pkr"],
+            {"budget": 1000 * 4 * 3, "standard": 2000 * 4 * 3, "luxury": 4500 * 4 * 3},
+        )
+        self.assertEqual(breakdown["transport_options_pkr"]["own_car"], 460 * 2 * 28)
+        self.assertEqual(breakdown["transport_options_pkr"]["rental_car"], 6500 * 4 + 460 * 2 * 28)
+
+    def test_calculate_trip_cost_detects_budget_and_luxury_styles(self):
+        from agents import _calculate_trip_cost
+
+        with patch.dict(os.environ, {"EXCHANGE_RATE_API_KEY": ""}):
+            budget_trip = _calculate_trip_cost({
+                "prompt": "Plan a sasta cheap budget trip to Hunza",
+                "destination": "Hunza",
+                "days": 3,
+                "travelers": 2,
+                "hotels": [{"name": "Mid Hotel", "price_pkr": 9000}],
+            })
+            luxury_trip = _calculate_trip_cost({
+                "prompt": "Plan a luxury 5 star VIP trip to Hunza by airplane",
+                "destination": "Hunza",
+                "days": 3,
+                "travelers": 2,
+                "transport_mode": "airplane",
+                "hotels": [
+                    {"name": "Mid Hotel", "price_pkr": 9000},
+                    {"name": "Serena Hotel", "price_pkr": 42000},
+                ],
+            })
+
+        self.assertEqual(budget_trip["selected_hotel_tier"], "budget")
+        self.assertEqual(budget_trip["selected_food_tier"], "budget")
+        self.assertEqual(budget_trip["hotel_cost_pkr"], 3500 * 2 * 1)
+        self.assertEqual(budget_trip["food_and_contingency_pkr"], 1000 * 3 * 2)
+
+        self.assertEqual(luxury_trip["selected_transport_mode"], "airplane")
+        self.assertEqual(luxury_trip["selected_hotel_tier"], "luxury")
+        self.assertEqual(luxury_trip["selected_food_tier"], "luxury")
+        self.assertEqual(luxury_trip["hotel_tiers_pkr"]["standard"], 9000 * 2 * 1)
+        self.assertEqual(luxury_trip["hotel_tiers_pkr"]["luxury"], 42000 * 2 * 1)
+        self.assertEqual(luxury_trip["hotel_cost_pkr"], 42000 * 2 * 1)
+        self.assertEqual(luxury_trip["food_and_contingency_pkr"], 4500 * 3 * 2)
+
+    def test_city_aware_photo_search_never_hardcodes_hunza_for_karachi(self):
+        queries_seen = []
+
+        def fake_http(method, url, **kwargs):
+            if "api.tavily.com" in url:
+                queries_seen.append(kwargs["json"]["query"])
+                return {
+                    "results": [],
+                    "images": [{"url": f"https://images.example/photo-{len(queries_seen)}.jpg", "description": "Karachi photo"}],
+                }
+            self.fail(f"Unexpected URL: {url}")
+
+        with patch("agents._extract_details", return_value=TravelIntent(
+            is_valid_travel_query=True,
+            intent_type="photos",
+            destination="Marriott Hotel",
+            language="english",
+        )):
+            guarded = _guardrail({
+                "prompt": "Show photos of Marriott Hotel and its surroundings",
+                "prior_trip": {"destination": "Karachi"},
+            })
+        self.assertEqual(guarded["destination"], "Karachi")
+
+        state = {
+            "prompt": "Show photos of Karachi Marriott Hotel in Karachi and its surroundings",
+            "destination": "Karachi",
+            "intent_type": "photos",
+        }
+        with (
+            patch("agents._http_json", side_effect=fake_http),
+            patch.dict(os.environ, {"TAVILY_API_KEY": "test-key"}),
+        ):
+            result = _research(state)
+
+        self.assertEqual(len(queries_seen), 3)
+        for query in queries_seen:
+            self.assertNotIn("hunza", query.lower())
+            self.assertIn("karachi", query.lower())
+            self.assertIn("pakistan", query.lower())
+        self.assertIn(
+            "karachi pakistan city landmarks attractions surroundings photos",
+            [q.lower() for q in queries_seen],
+        )
+        self.assertEqual(len(result["images"]), 3)
 
 
 if __name__ == "__main__":

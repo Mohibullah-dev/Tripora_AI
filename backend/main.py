@@ -15,16 +15,16 @@ from io import BytesIO
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
+import requests
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from starlette.datastructures import UploadFile
 
 from agents import plan_trip, plan_trip_stream
 from auth import create_access_token, get_current_user, hash_password, verify_password
@@ -474,6 +474,94 @@ def chat_stream(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+_AUDIO_EXTENSION_BY_MIME = {
+    "audio/webm": ".webm",
+    "video/webm": ".webm",
+    "audio/ogg": ".ogg",
+    "application/ogg": ".ogg",
+    "audio/mp4": ".mp4",
+    "video/mp4": ".mp4",
+    "audio/m4a": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/wave": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+}
+_ALLOWED_AUDIO_EXTENSIONS = {".webm", ".ogg", ".mp4", ".m4a", ".wav", ".mp3", ".mpeg", ".mpga"}
+
+
+@app.post("/api/transcribe")
+async def transcribe_audio(
+    file: Annotated[UploadFile, File(...)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> dict[str, str]:
+    del user
+    groq_key = os.getenv("GROQ_API_KEY", "").strip().strip("\"'").strip()
+    if not groq_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Voice transcription is unavailable because GROQ_API_KEY is not configured.",
+        )
+
+    raw_content_type = (file.content_type or "").split(";")[0].strip().lower()
+    suffix = Path(file.filename or "").suffix.lower()
+    extension = _AUDIO_EXTENSION_BY_MIME.get(raw_content_type) or (
+        suffix if suffix in _ALLOWED_AUDIO_EXTENSIONS else None
+    )
+    if not extension:
+        raise HTTPException(
+            status_code=415,
+            detail="Unsupported audio format. Please record in webm, ogg, mp4, or wav.",
+        )
+
+    max_bytes = 25 * 1024 * 1024
+    audio_bytes = await file.read(max_bytes + 1)
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="The recorded audio file is empty.")
+    if len(audio_bytes) > max_bytes:
+        raise HTTPException(status_code=413, detail="Audio recordings must be 25 MB or smaller.")
+
+    mime_type = raw_content_type or f"audio/{extension.lstrip('.')}"
+    safe_filename = f"recording{extension}"
+    try:
+        groq_response = requests.post(
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {groq_key}"},
+            files={"file": (safe_filename, audio_bytes, mime_type)},
+            data={
+                "model": "whisper-large-v3-turbo",
+                "prompt": "Pakistan travel planning in English, Urdu, and Roman Urdu (Hunza, Skardu, Fairy Meadows, Swat, Lahore, Karachi, Islamabad).",
+            },
+            timeout=(8, 45),
+        )
+    except requests.RequestException as exc:
+        logger.warning("Groq Whisper transcription request failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=502,
+            detail="Could not reach the speech transcription service. Please try again.",
+        )
+
+    payload = groq_response.json() if groq_response.headers.get("content-type", "").startswith("application/json") else {}
+    if groq_response.status_code >= 400:
+        err_msg = (
+            payload.get("error", {}).get("message")
+            if isinstance(payload.get("error"), dict)
+            else None
+        ) or "Speech transcription failed. Please try again."
+        logger.warning("Groq Whisper returned status %s: %s", groq_response.status_code, err_msg)
+        raise HTTPException(status_code=502, detail=err_msg)
+
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        raise HTTPException(
+            status_code=422,
+            detail="No speech was detected in the recording. Please try speaking clearly.",
+        )
+    return {"text": text}
 
 
 @app.post("/api/trips/{trip_id}/hotels/select")

@@ -1,6 +1,7 @@
+import os
 import unittest
 import json
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
@@ -528,6 +529,56 @@ class ChatHistoryTests(unittest.TestCase):
         ])
         self.assertEqual(second.json()["intent_type"], "weather_only")
         self.assertEqual(second.json()["destination"], "Karachi")
+
+    def test_transcribe_endpoint_uses_groq_whisper_and_handles_errors(self):
+        signup = self.client.post(
+            "/api/auth/signup",
+            json={"username": "VoiceTester", "email": "voice@example.test", "password": "StrongTest123"},
+        )
+        headers = {"Authorization": f"Bearer {signup.json()['access_token']}"}
+
+        groq_ok = Mock()
+        groq_ok.status_code = 200
+        groq_ok.headers = {"content-type": "application/json"}
+        groq_ok.json.return_value = {"text": "Plan a 3 day trip to Hunza"}
+
+        with (
+            patch.dict(os.environ, {"GROQ_API_KEY": "groq-test-key"}),
+            patch("main.requests.post", return_value=groq_ok) as post_call,
+        ):
+            res = self.client.post(
+                "/api/transcribe",
+                headers=headers,
+                files={"file": ("voice-prompt.webm", b"fake-webm-audio", "audio/webm; codecs=opus")},
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json(), {"text": "Plan a 3 day trip to Hunza"})
+        self.assertEqual(post_call.call_args.kwargs["data"]["model"], "whisper-large-v3-turbo")
+
+        groq_empty = Mock()
+        groq_empty.status_code = 200
+        groq_empty.headers = {"content-type": "application/json"}
+        groq_empty.json.return_value = {"text": "   "}
+        with (
+            patch.dict(os.environ, {"GROQ_API_KEY": "groq-test-key"}),
+            patch("main.requests.post", return_value=groq_empty),
+        ):
+            empty_res = self.client.post(
+                "/api/transcribe",
+                headers=headers,
+                files={"file": ("voice-prompt.ogg", b"fake-ogg-audio", "audio/ogg")},
+            )
+        self.assertEqual(empty_res.status_code, 422)
+        self.assertIn("No speech", empty_res.json()["detail"])
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": ""}):
+            missing_key_res = self.client.post(
+                "/api/transcribe",
+                headers=headers,
+                files={"file": ("voice-prompt.wav", b"fake-wav", "audio/wav")},
+            )
+        self.assertEqual(missing_key_res.status_code, 503)
+        self.assertIn("GROQ_API_KEY", missing_key_res.json()["detail"])
 
 
 if __name__ == "__main__":

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowRight, ArrowUpRight, Bus, CalendarDays, Camera, Car, ChevronDown, ChevronLeft, ChevronRight,
-  Cloud, CloudRain, Compass, Droplets, Globe2, Hotel, LogOut, MapPin, Menu, Plane, Plus, Send,
-  Sparkles, Star, Sun, Train, Trash2, Wallet, X,
+  ArrowRight, ArrowUpRight, Bus, Calculator, CalendarDays, Camera, Car, Check, ChevronDown, ChevronLeft, ChevronRight,
+  Cloud, CloudRain, Compass, Copy, Droplets, Globe2, Hotel, LogOut, MapPin, Menu, Mic, Moon, Navigation, Plane, Plus, Send,
+  Sparkles, Square, Star, Sun, Train, Trash2, Wallet, X,
 } from "lucide-react";
+import LiveMapNavigator, { GooglePinIcon } from "./LiveMapNavigator";
 
 const API = import.meta.env.VITE_API_URL || "http://localhost:8000";
 const destinationCards = [
@@ -158,7 +159,7 @@ function Brand({ compact = false }) {
   </div>;
 }
 
-function NetworkBackground() {
+function NetworkBackground({ theme = "dark" }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -166,15 +167,20 @@ function NetworkBackground() {
     const context = canvas?.getContext("2d");
     if (!canvas || !context) return undefined;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const palette = [
-      [255, 255, 255],
-      [45, 212, 191],
-      [56, 189, 248],
-      [163, 230, 53],
-      [74, 222, 128],
-      [244, 63, 94],
-      [236, 72, 153],
-    ];
+    const isLight = theme === "light";
+    const palette = isLight
+      ? [
+        [9, 9, 11],
+        [82, 82, 91],
+        [100, 116, 139],
+        [37, 99, 235],
+      ]
+      : [
+        [255, 255, 255],
+        [212, 212, 216],
+        [163, 163, 163],
+        [113, 113, 122],
+      ];
     const lineDistance = 140;
     const triangleDistance = 125;
     const pointerDistance = 170;
@@ -270,8 +276,10 @@ function NetworkBackground() {
               thirdParticle.x,
               thirdParticle.y,
             );
-            gradient.addColorStop(0, facet ? "rgba(45, 212, 191, 0.28)" : "rgba(45, 212, 191, 0.06)");
-            gradient.addColorStop(1, "rgba(56, 189, 248, 0.16)");
+            gradient.addColorStop(0, isLight
+              ? (facet ? "rgba(9, 9, 11, 0.08)" : "rgba(100, 116, 139, 0.04)")
+              : (facet ? "rgba(255, 255, 255, 0.09)" : "rgba(163, 163, 163, 0.03)"));
+            gradient.addColorStop(1, isLight ? "rgba(37, 99, 235, 0.06)" : "rgba(255, 255, 255, 0.04)");
             context.beginPath();
             context.moveTo(particles[first].x, particles[first].y);
             context.lineTo(secondParticle.x, secondParticle.y);
@@ -287,7 +295,7 @@ function NetworkBackground() {
         const particle = particles[first];
         const other = particles[second];
         const distance = Math.sqrt(distanceSquared);
-        const opacity = (1 - distance / lineDistance) * 0.55;
+        const opacity = (1 - distance / lineDistance) * (isLight ? 0.18 : 0.28);
         context.beginPath();
         context.moveTo(particle.x, particle.y);
         context.lineTo(other.x, other.y);
@@ -304,7 +312,7 @@ function NetworkBackground() {
           context.beginPath();
           context.moveTo(particle.x, particle.y);
           context.lineTo(pointer.x, pointer.y);
-          context.strokeStyle = `rgba(${particle.color.join(",")}, ${(1 - distance / pointerDistance) * 0.58})`;
+          context.strokeStyle = `rgba(${particle.color.join(",")}, ${(1 - distance / pointerDistance) * (isLight ? 0.25 : 0.42)})`;
           context.lineWidth = 0.7;
           context.stroke();
         }
@@ -342,7 +350,7 @@ function NetworkBackground() {
       window.removeEventListener("blur", clearPointer);
       window.removeEventListener("mouseout", clearPointer);
     };
-  }, []);
+  }, [theme]);
 
   return <canvas className="network-canvas" ref={canvasRef} aria-hidden="true" />;
 }
@@ -484,6 +492,371 @@ function TravelModeSelector({ onChoose, disabled }) {
   </section>;
 }
 
+const NORTHERN_DESTINATION_NAMES = new Set([
+  "fairy meadows", "hunza", "hunza valley", "gulmit", "karimabad", "passu",
+  "skardu", "gilgit", "swat", "swat valley", "mingora", "kalam",
+  "naran", "kaghan", "chitral", "shogran", "kumrat",
+  "azad kashmir", "neelum valley", "muzaffarabad", "arang kel", "ratti gali",
+]);
+
+function isNorthernDestination(destination) {
+  const normalized = String(destination || "").trim().toLowerCase();
+  if (!normalized) return false;
+  for (const name of NORTHERN_DESTINATION_NAMES) {
+    if (normalized.includes(name)) return true;
+  }
+  return false;
+}
+
+function TariffBadge({ tariffSource, variant = "bus", hasRate = true }) {
+  const sourceLower = String(tariffSource || "").toLowerCase();
+  if (variant === "hotel") {
+    if (!hasRate) {
+      return <span className="tariff-badge tariff-badge-place">Verified Place</span>;
+    }
+    if (sourceLower.includes("live")) {
+      return (
+        <span className="tariff-badge tariff-badge-live">
+          <span className="tariff-badge-dot" aria-hidden="true" />
+          Live Rate
+        </span>
+      );
+    }
+    return (
+      <span className="tariff-badge tariff-badge-estimate">
+        <span className="tariff-badge-dot" aria-hidden="true" />
+        Estimated Rate
+      </span>
+    );
+  }
+  if (tariffSource === "2026 Live Search" || sourceLower.includes("live search")) {
+    return (
+      <span className="tariff-badge tariff-badge-live">
+        <span className="tariff-badge-dot" aria-hidden="true" />
+        Live Rate (Tavily Verified)
+      </span>
+    );
+  }
+  return (
+    <span className="tariff-badge tariff-badge-estimate">
+      <span className="tariff-badge-dot" aria-hidden="true" />
+      2026 Tariff Estimate
+    </span>
+  );
+}
+
+function getHotelNightlyPkr(hotel) {
+  if (!hotel) return null;
+  const pkr = Number(hotel.price_pkr ?? (hotel.currency === "PKR" ? hotel.price_per_night : null));
+  if (Number.isFinite(pkr) && pkr > 0) return pkr;
+  const raw = Number(hotel.price_per_night);
+  if (Number.isFinite(raw) && raw > 0 && (!hotel.currency || hotel.currency === "PKR")) return raw;
+  return null;
+}
+
+const COST_TRANSPORT_MODES = [
+  { id: "bus", label: "Bus" },
+  { id: "train", label: "Train" },
+  { id: "airplane", label: "Airplane" },
+  { id: "own_car", label: "Own Car" },
+  { id: "rental_car", label: "Rental Car" },
+];
+
+const COST_HOTEL_TIERS = [
+  { id: "budget", label: "Budget" },
+  { id: "standard", label: "Standard" },
+  { id: "luxury", label: "Luxury" },
+];
+
+const COST_FOOD_TIERS = [
+  { id: "budget", label: "Local / Budget" },
+  { id: "standard", label: "Standard" },
+  { id: "luxury", label: "Fine Dining" },
+];
+
+function TripCostCalculatorCard({ breakdown, destination, selectedHotel }) {
+  const [currency, setCurrency] = useState("PKR");
+  const [copied, setCopied] = useState(false);
+  const [transportMode, setTransportMode] = useState(breakdown?.selected_transport_mode || "bus");
+  const [hotelTier, setHotelTier] = useState(breakdown?.selected_hotel_tier || "standard");
+  const [foodTier, setFoodTier] = useState(breakdown?.selected_food_tier || "standard");
+  const [lockedHotel, setLockedHotel] = useState(() => (getHotelNightlyPkr(selectedHotel) ? selectedHotel : null));
+
+  useEffect(() => {
+    setTransportMode(breakdown?.selected_transport_mode || "bus");
+    setHotelTier(breakdown?.selected_hotel_tier || "standard");
+    setFoodTier(breakdown?.selected_food_tier || "standard");
+  }, [breakdown?.selected_transport_mode, breakdown?.selected_hotel_tier, breakdown?.selected_food_tier]);
+
+  useEffect(() => {
+    const rate = getHotelNightlyPkr(selectedHotel);
+    if (rate) {
+      setLockedHotel(selectedHotel);
+    } else if (!selectedHotel) {
+      setLockedHotel(null);
+    }
+  }, [selectedHotel?.name, selectedHotel?.price_pkr, selectedHotel?.price_per_night, selectedHotel?.currency]);
+
+  if (!breakdown || breakdown.total_estimated_pkr == null) return null;
+
+  const days = Math.max(1, Number(breakdown.days) || 3);
+  const nights = Math.max(1, Number(breakdown.nights) || Math.max(1, days - 1));
+  const travelers = Math.max(1, Number(breakdown.travelers) || 1);
+  const rooms = Math.max(1, Number(breakdown.rooms) || Math.ceil(travelers / 2));
+  const city = destination || breakdown.destination || "Pakistan";
+
+  const baseTotalPkr = Number(breakdown.total_estimated_pkr) || 0;
+  const rates = breakdown.exchange_rates || {};
+  const usdRate = rates.USD || (baseTotalPkr > 0 && breakdown.total_estimated_usd ? breakdown.total_estimated_usd / baseTotalPkr : null);
+  const aedRate = rates.AED || (baseTotalPkr > 0 && breakdown.total_estimated_aed ? breakdown.total_estimated_aed / baseTotalPkr : null);
+
+  const transportOptionsMap = breakdown.transport_options_pkr || {};
+  const hotelTiersMap = breakdown.hotel_tiers_pkr || {};
+  const foodTiersMap = breakdown.food_tiers_pkr || {};
+
+  const transportCost = Number(transportOptionsMap[transportMode] ?? breakdown.transport_cost_pkr) || 0;
+  const lockedHotelNightly = getHotelNightlyPkr(lockedHotel);
+  const hotelCost = lockedHotelNightly
+    ? Math.round(lockedHotelNightly * nights * rooms)
+    : Number(hotelTiersMap[hotelTier] ?? breakdown.hotel_cost_pkr) || 0;
+  const localCost = Number(breakdown.local_transport_and_entry_pkr) || 0;
+  const foodCost = Number(foodTiersMap[foodTier] ?? breakdown.food_and_contingency_pkr) || 0;
+  const totalPkr = transportCost + hotelCost + localCost + foodCost;
+
+  function formatMoney(pkrValue, targetCurrency = currency) {
+    const amount = Number(pkrValue) || 0;
+    if (targetCurrency === "USD" && usdRate) {
+      return `USD ${(amount * usdRate).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+    if (targetCurrency === "AED" && aedRate) {
+      return `AED ${(amount * aedRate).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+    return `PKR ${Math.round(amount).toLocaleString()}`;
+  }
+
+  const transportModeLabel = COST_TRANSPORT_MODES.find((m) => m.id === transportMode)?.label || "Bus";
+  const hotelTierLabel = COST_HOTEL_TIERS.find((t) => t.id === hotelTier)?.label || "Standard";
+  const foodTierLabel = COST_FOOD_TIERS.find((f) => f.id === foodTier)?.label || "Standard";
+  const foodDailyRate = foodTier === "budget" ? 1000 : foodTier === "luxury" ? 4500 : 2000;
+
+  const items = [
+    {
+      id: "transport",
+      label: "Transport",
+      detail: transportMode === (breakdown.selected_transport_mode || "bus") && breakdown.transport_label
+        ? breakdown.transport_label
+        : `${transportModeLabel} (${travelers} ${travelers === 1 ? "traveler" : "travelers"})`,
+      amount: transportCost,
+      tone: "transport",
+    },
+    {
+      id: "hotel",
+      label: "Hotel Stay",
+      detail: lockedHotelNightly
+        ? `${lockedHotel.name} · ${nights} night(s) · ${rooms} room(s)`
+        : `${nights} night(s) in ${city} · ${rooms} room(s) · ${hotelTierLabel}`,
+      amount: hotelCost,
+      tone: "hotel",
+    },
+    {
+      id: "local",
+      label: "Local Transport / Jeep & Entry",
+      detail: `${days} day(s) · ${travelers} traveler(s)`,
+      amount: localCost,
+      tone: "local",
+    },
+    {
+      id: "food",
+      label: "Food & Dining",
+      detail: `${foodTierLabel} · PKR ${foodDailyRate.toLocaleString()}/day × ${days}d × ${travelers}t`,
+      amount: foodCost,
+      tone: "food",
+    },
+  ];
+
+  const userBudget = Number(breakdown.user_budget_pkr);
+  const hasUserBudget = Number.isFinite(userBudget) && userBudget > 0;
+  const withinBudget = hasUserBudget ? totalPkr <= userBudget : null;
+  const budgetDiff = hasUserBudget ? Math.abs(Math.round(totalPkr - userBudget)) : 0;
+
+  async function handleCopy() {
+    const lines = [
+      `Tripora AI · Trip Cost Breakdown (${city})`,
+      `Duration: ${days} day(s) / ${nights} night(s) · Travelers: ${travelers}`,
+      `Selections: ${transportModeLabel} · ${lockedHotelNightly ? lockedHotel.name : `${hotelTierLabel} Stay`} · ${foodTierLabel} Dining`,
+      "---",
+      ...items.map((item) => `${item.label} (${item.detail}): ${formatMoney(item.amount, "PKR")}${currency !== "PKR" ? ` (${formatMoney(item.amount)})` : ""}`),
+      "---",
+      `Total Estimated Cost: ${formatMoney(totalPkr, "PKR")}${usdRate ? ` | ${formatMoney(totalPkr, "USD")}` : ""}${aedRate ? ` | ${formatMoney(totalPkr, "AED")}` : ""}`,
+      ...(hasUserBudget ? [`Your Budget: PKR ${Math.round(userBudget).toLocaleString()} (${withinBudget ? "Within budget" : `Exceeds by PKR ${budgetDiff.toLocaleString()}`})`] : []),
+    ];
+    const summaryText = lines.join("\n");
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2200);
+    } catch {
+      const textarea = document.createElement("textarea");
+      textarea.value = summaryText;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand("copy");
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 2200);
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+  }
+
+  return (
+    <section className="result-section cost-calculator-card" aria-label="Trip Budget and Cost Calculator">
+      <div className="cost-card-header">
+        <div className="section-heading">
+          <span className="section-symbol cost-symbol"><Calculator size={16} /></span>
+          <div>
+            <h3>Trip Budget &amp; Cost Calculator</h3>
+            <span>Customize transport, stay &amp; dining for {city}</span>
+          </div>
+        </div>
+        <div className="cost-meta-badges">
+          <span className="cost-meta-pill">{days} {days === 1 ? "day" : "days"} · {travelers} {travelers === 1 ? "traveler" : "travelers"}</span>
+          {hasUserBudget && (
+            <span className={`cost-budget-pill ${withinBudget ? "cost-budget-ok" : "cost-budget-over"}`}>
+              {withinBudget
+                ? `Within Budget (PKR ${Math.round(userBudget).toLocaleString()})`
+                : `Exceeds Budget by PKR ${budgetDiff.toLocaleString()}`}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="cost-hero-row">
+        <div className="cost-total-block">
+          <span className="cost-total-label">TOTAL ESTIMATED COST</span>
+          <strong className="cost-total-amount">{formatMoney(totalPkr)}</strong>
+          {currency !== "PKR" && (
+            <small className="cost-total-sub">Base: PKR {Math.round(totalPkr).toLocaleString()}</small>
+          )}
+        </div>
+        <div className="cost-actions">
+          <div className="currency-toggle-group" role="group" aria-label="Currency toggle">
+            {["PKR", "USD", "AED"].map((code) => {
+              const disabled = (code === "USD" && !usdRate) || (code === "AED" && !aedRate);
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  disabled={disabled}
+                  title={disabled ? "Live exchange rate unavailable" : `Show amounts in ${code}`}
+                  className={`currency-toggle-btn ${currency === code ? "active" : ""}`}
+                  onClick={() => setCurrency(code)}
+                >
+                  {code}
+                </button>
+              );
+            })}
+          </div>
+          <button type="button" className="cost-copy-btn" onClick={handleCopy}>
+            {copied ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy / Export</>}
+          </button>
+        </div>
+      </div>
+
+      <div className="cost-selectors" aria-label="Customize cost options">
+        <div className="cost-selector-row">
+          <span className="cost-selector-label">Transport</span>
+          <div className="cost-pill-group" role="group" aria-label="Transport mode selector">
+            {COST_TRANSPORT_MODES.map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                className={`cost-selector-pill ${transportMode === mode.id ? "active" : ""}`}
+                onClick={() => setTransportMode(mode.id)}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="cost-selector-row">
+          <span className="cost-selector-label">Hotel Stay</span>
+          <div className="cost-pill-group" role="group" aria-label="Hotel tier selector">
+            {COST_HOTEL_TIERS.map((tier) => (
+              <button
+                key={tier.id}
+                type="button"
+                className={`cost-selector-pill ${!lockedHotelNightly && hotelTier === tier.id ? "active" : ""}`}
+                onClick={() => {
+                  setHotelTier(tier.id);
+                  setLockedHotel(null);
+                }}
+              >
+                {tier.label}
+              </button>
+            ))}
+            {lockedHotelNightly && (
+              <span className="cost-locked-hotel-pill">
+                <b>Selected: {lockedHotel.name}</b>
+                <button
+                  type="button"
+                  aria-label="Unlock selected hotel and return to tier pricing"
+                  onClick={() => setLockedHotel(null)}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="cost-selector-row">
+          <span className="cost-selector-label">Food &amp; Dining</span>
+          <div className="cost-pill-group" role="group" aria-label="Food and dining selector">
+            {COST_FOOD_TIERS.map((tier) => (
+              <button
+                key={tier.id}
+                type="button"
+                className={`cost-selector-pill ${foodTier === tier.id ? "active" : ""}`}
+                onClick={() => setFoodTier(tier.id)}
+              >
+                {tier.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="cost-breakdown-list">
+        {items.map((item) => {
+          const share = totalPkr > 0 ? Math.min(100, Math.max(4, Math.round((item.amount / totalPkr) * 100))) : 0;
+          return (
+            <div className="cost-breakdown-row" key={item.id}>
+              <div className="cost-row-top">
+                <div className="cost-row-copy">
+                  <b>{item.label}</b>
+                  <small>{item.detail}</small>
+                </div>
+                <div className="cost-row-value">
+                  <strong>{formatMoney(item.amount)}</strong>
+                  <small>{totalPkr > 0 ? `${Math.round((item.amount / totalPkr) * 100)}%` : "0%"}</small>
+                </div>
+              </div>
+              <div className="cost-progress-track" aria-hidden="true">
+                <div className={`cost-progress-fill cost-fill-${item.tone}`} style={{ width: `${share}%` }} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function BusOptionCard({ option, travelers, onReserve }) {
   const [confirming, setConfirming] = useState(false);
   const [travelDate, setTravelDate] = useState("");
@@ -527,7 +900,10 @@ function BusOptionCard({ option, travelers, onReserve }) {
     <div className="bus-card-heading">
       <span className="bus-card-icon"><Bus size={18} /></span>
       <div><b>{option.operator}</b><small>{option.bus_class || "Bus service"}</small></div>
-      <span className="bus-class-badge">PAKISTAN</span>
+      <div className="bus-card-badges">
+        <TariffBadge tariffSource={option.tariff_source} variant="bus" />
+        <span className="bus-class-badge">PAKISTAN</span>
+      </div>
     </div>
     <div className="bus-route">{option.route}</div>
     <div className="bus-details">
@@ -558,7 +934,7 @@ function BusOptionCard({ option, travelers, onReserve }) {
   </article>;
 }
 
-function HotelBookingCard({ hotel, plan, selected, selecting, onSelect, onShowPhotos, onReserve }) {
+function HotelBookingCard({ hotel, plan, selected, selecting, onSelect, onShowPhotos, onReserve, onNavigate }) {
   const [confirming, setConfirming] = useState(false);
   const [checkInDate, setCheckInDate] = useState("");
   const [nights, setNights] = useState(1);
@@ -596,7 +972,14 @@ function HotelBookingCard({ hotel, plan, selected, selecting, onSelect, onShowPh
   return <article className={`hotel-card ${selected ? "hotel-card-selected" : ""}`}>
     <div className="hotel-avatar"><Hotel size={18} /></div>
     <div className="hotel-info">
-      <b>{hotel.name}</b>
+      <div className="hotel-name-row">
+        <b>{hotel.name}</b>
+        <TariffBadge
+          tariffSource={hotel.tariff_source}
+          variant="hotel"
+          hasRate={hotel.price_per_night != null || hotel.price_pkr != null}
+        />
+      </div>
       <span className="hotel-location"><MapPin size={13} /> {hotel.address || plan.destination}</span>
       <strong className="hotel-rate">{hotel.price_per_night != null
         ? `${hotel.currency || ""} ${Number(hotel.price_per_night).toLocaleString()} / night${hotel.price_pkr ? ` · PKR ${Number(hotel.price_pkr).toLocaleString()}` : ""}`
@@ -607,7 +990,20 @@ function HotelBookingCard({ hotel, plan, selected, selecting, onSelect, onShowPh
     </div>
     <div className="hotel-actions">
       <button className="hotel-action-primary" disabled={selecting} onClick={onSelect}>{selected ? "Selected" : selecting ? "Saving…" : "Stay Here"}</button>
-      <button className="hotel-action-secondary" onClick={() => onShowPhotos(hotel.name)}><Camera size={14} /> View Photos</button>
+      <button className="hotel-action-secondary" onClick={() => onShowPhotos(hotel)}><Camera size={14} /> View Photos</button>
+      <button
+        type="button"
+        className="hotel-action-secondary hotel-nav-action"
+        onClick={() => onNavigate({
+          name: hotel.name,
+          address: hotel.address || plan.destination,
+          lat: hotel.lat,
+          lng: hotel.lng,
+          type: "hotel",
+        })}
+      >
+        <Navigation size={14} /> Navigate
+      </button>
       <button className="hotel-action-primary hotel-pay-action" disabled={!Number.isFinite(nightlyRate) || nightlyRate <= 0} onClick={() => setConfirming((current) => !current)}>
         Reserve Room &amp; Pay via Safepay
       </button>
@@ -892,7 +1288,7 @@ function WhatsAppSupportWidget() {
   </div>;
 }
 
-function Itinerary({ plan, onSelectHotel, onShowPhotos, onChooseTransport, onReserveBus, onReserveHotel }) {
+function Itinerary({ plan, onSelectHotel, onShowPhotos, onChooseTransport, onReserveBus, onReserveHotel, onNavigate }) {
   const [selectingHotel, setSelectingHotel] = useState("");
   const [hotelError, setHotelError] = useState("");
   const intentType = plan.intent_type || "full_trip";
@@ -913,6 +1309,7 @@ function Itinerary({ plan, onSelectHotel, onShowPhotos, onChooseTransport, onRes
     plan.warning
     || (weatherView && plan.weather)
     || (fullPlan && plan.itinerary_days?.length > 0)
+    || Boolean(isValidQuery && plan.trip_cost_breakdown)
     || currencyView
     || hotelView
     || (fullPlan && !plan.transport_mode && plan.needs_transport_mode)
@@ -944,7 +1341,7 @@ function Itinerary({ plan, onSelectHotel, onShowPhotos, onChooseTransport, onRes
       <div className="section-heading"><span className="section-symbol"><CalendarDays size={16} /></span><div><h3>Your itinerary</h3><span>{plan.days} days · {plan.travelers} travelers</span></div></div>
       <div className="day-list">{plan.itinerary_days.map((day) => <article className="day-card" key={day.day}>
         <div className="day-count">DAY <b>{String(day.day).padStart(2, "0")}</b></div>
-        <div className="day-content"><h4>{day.title}</h4>{day.activities?.length ? day.activities.map((activity) => <div className="activity-row" key={activity.name}><MapPin size={14} /><span><b>{activity.name}</b>{activity.address && <small>{activity.address}</small>}</span></div>) : <p className="muted-copy">{day.note}</p>}</div>
+        <div className="day-content"><h4>{day.title}</h4>{day.activities?.length ? day.activities.map((activity) => <div className="activity-row" key={activity.name}><MapPin size={14} /><span><b>{activity.name}</b>{activity.address && <small>{activity.address}</small>}</span><button type="button" className="activity-nav-btn" title={`Navigate to ${activity.name}`} onClick={() => onNavigate({ name: activity.name, address: activity.address || plan.destination, lat: activity.lat, lng: activity.lng, type: "attraction" })}><Navigation size={12} /> Navigate</button></div>) : <p className="muted-copy">{day.note}</p>}</div>
       </article>)}</div>
     </section>}
     {currencyView && <section className="result-section">
@@ -967,6 +1364,7 @@ function Itinerary({ plan, onSelectHotel, onShowPhotos, onChooseTransport, onRes
           onSelect={() => selectHotel(hotel)}
           onShowPhotos={onShowPhotos}
           onReserve={onReserveHotel}
+          onNavigate={onNavigate}
         />)}</div>
       </> : <div className="empty-data">No hotel listing could be verified from live sources for this search.</div>}
       {hotelError && <div className="inline-error">{hotelError}</div>}
@@ -987,8 +1385,25 @@ function Itinerary({ plan, onSelectHotel, onShowPhotos, onChooseTransport, onRes
         </a>
       </div>}
     </section>}
+    {isValidQuery && plan.trip_cost_breakdown && (
+      <TripCostCalculatorCard
+        breakdown={plan.trip_cost_breakdown}
+        destination={plan.destination}
+        selectedHotel={plan.selected_hotel}
+      />
+    )}
     {busView && <section className="result-section bus-results">
-      <div className="section-heading"><span className="section-symbol"><Bus size={16} /></span><div><h3>Pakistan bus options</h3><span>Verify the schedule and availability with the operator before travel</span></div></div>
+      <div className="section-heading">
+        <span className="section-symbol"><Bus size={16} /></span>
+        <div>
+          <h3>Pakistan bus options</h3>
+          <span>
+            {isNorthernDestination(plan.destination)
+              ? `Showing verified bus routes connected to ${plan.destination} / gateway hubs.`
+              : "Verify the schedule and availability with the operator before travel"}
+          </span>
+        </div>
+      </div>
       {plan.bus_options?.length
         ? <div className="bus-option-list">{plan.bus_options.map((option, index) => <BusOptionCard
           key={`${option.operator}-${option.route}-${index}`}
@@ -1086,6 +1501,14 @@ function BookingReceiptModal({ receipt, passengerName, onClose }) {
 }
 
 function App() {
+  const [theme, setTheme] = useState(() => {
+    try {
+      const saved = localStorage.getItem("tripora_theme");
+      return saved === "light" ? "light" : "dark";
+    } catch {
+      return "dark";
+    }
+  });
   const [auth, setAuth] = useState(() => {
     const saved = localStorage.getItem("tripora_token") || sessionStorage.getItem("tripora_token");
     return saved ? { token: saved, user: JSON.parse(localStorage.getItem("tripora_user") || sessionStorage.getItem("tripora_user") || "null") } : null;
@@ -1107,9 +1530,31 @@ function App() {
   const [receipt, setReceipt] = useState(null);
   const [toast, setToast] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [voiceState, setVoiceState] = useState("idle");
+  const [voiceError, setVoiceError] = useState("");
+  const [liveMapOpen, setLiveMapOpen] = useState(false);
+  const [liveMapTarget, setLiveMapTarget] = useState(null);
   const chatScroll = useRef(null);
   const promptInput = useRef(null);
   const paymentReturnHandled = useRef(false);
+  const recognitionRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const voiceBasePromptRef = useRef("");
+  const voiceUserStoppedRef = useRef(false);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute("data-theme", theme);
+    root.classList.toggle("dark", theme === "dark");
+    root.classList.toggle("light", theme === "light");
+    try {
+      localStorage.setItem("tripora_theme", theme);
+    } catch {
+      // ignore storage failures
+    }
+  }, [theme]);
 
   useEffect(() => {
     const container = chatScroll.current;
@@ -1132,6 +1577,263 @@ function App() {
     const timer = window.setTimeout(() => setToast(null), 6000);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    if (!voiceError) return undefined;
+    const timer = window.setTimeout(() => setVoiceError(""), 5500);
+    return () => window.clearTimeout(timer);
+  }, [voiceError]);
+
+  function cleanupMediaStream() {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+  }
+
+  useEffect(() => () => {
+    voiceUserStoppedRef.current = true;
+    try {
+      recognitionRef.current?.abort?.();
+    } catch {
+      // ignore cleanup errors
+    }
+    recognitionRef.current = null;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+    mediaRecorderRef.current = null;
+    cleanupMediaStream();
+  }, []);
+
+  function mergeVoicePrompt(base, spoken) {
+    const cleanSpoken = String(spoken || "").trim();
+    if (!cleanSpoken) return base;
+    const trimmedBase = String(base || "").trimEnd();
+    return trimmedBase ? `${trimmedBase} ${cleanSpoken}` : cleanSpoken;
+  }
+
+  async function startMediaRecorderFallback() {
+    if (!navigator.mediaDevices?.getUserMedia || typeof window.MediaRecorder === "undefined") {
+      setVoiceError("Voice input is not supported in this browser.");
+      setVoiceState("idle");
+      return;
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (reason) {
+      const name = reason?.name || "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+        setVoiceError("Microphone permission was denied. Allow mic access in your browser settings and try again.");
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        setVoiceError("No microphone was found on this device.");
+      } else {
+        setVoiceError("Could not access the microphone. Please check your device settings.");
+      }
+      setVoiceState("idle");
+      return;
+    }
+
+    mediaStreamRef.current = stream;
+    audioChunksRef.current = [];
+
+    const candidateTypes = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/ogg;codecs=opus",
+      "audio/ogg",
+      "audio/mp4",
+    ];
+    const chosenType = candidateTypes.find((type) => {
+      try {
+        return typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported(type);
+      } catch {
+        return false;
+      }
+    }) || "";
+
+    let recorder;
+    try {
+      recorder = chosenType ? new MediaRecorder(stream, { mimeType: chosenType }) : new MediaRecorder(stream);
+    } catch {
+      cleanupMediaStream();
+      setVoiceError("Could not initialize audio recording in this browser.");
+      setVoiceState("idle");
+      return;
+    }
+    mediaRecorderRef.current = recorder;
+
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size > 0) {
+        audioChunksRef.current.push(event.data);
+      }
+    };
+
+    recorder.onerror = () => {
+      cleanupMediaStream();
+      mediaRecorderRef.current = null;
+      setVoiceError("Audio recording failed. Please try again.");
+      setVoiceState("idle");
+    };
+
+    recorder.onstop = async () => {
+      const mimeType = recorder.mimeType || chosenType || "audio/webm";
+      cleanupMediaStream();
+      mediaRecorderRef.current = null;
+      const chunks = audioChunksRef.current;
+      audioChunksRef.current = [];
+
+      const blob = new Blob(chunks, { type: mimeType });
+      if (!blob.size) {
+        setVoiceError("No audio was recorded. Please speak clearly and try again.");
+        setVoiceState("idle");
+        return;
+      }
+
+      const extension = mimeType.includes("ogg")
+        ? "ogg"
+        : mimeType.includes("mp4") || mimeType.includes("m4a")
+          ? "mp4"
+          : mimeType.includes("wav")
+            ? "wav"
+            : "webm";
+
+      setVoiceState("transcribing");
+      try {
+        const formData = new FormData();
+        formData.append("file", blob, `voice-prompt.${extension}`);
+        const result = await api("/api/transcribe", {
+          method: "POST",
+          token: auth.token,
+          body: formData,
+        });
+        if (result?.text) {
+          setPrompt(mergeVoicePrompt(voiceBasePromptRef.current, result.text));
+          window.requestAnimationFrame(() => promptInput.current?.focus());
+        } else {
+          setVoiceError("No speech was detected in the recording.");
+        }
+      } catch (reason) {
+        setVoiceError(reason.message || "Could not transcribe your voice message.");
+      } finally {
+        setVoiceState("idle");
+      }
+    };
+
+    try {
+      recorder.start(250);
+      setVoiceState("listening");
+    } catch {
+      cleanupMediaStream();
+      mediaRecorderRef.current = null;
+      setVoiceError("Could not start audio recording.");
+      setVoiceState("idle");
+    }
+  }
+
+  function startVoiceInput() {
+    if (busy || voiceState === "transcribing") return;
+    if (voiceState === "listening") {
+      stopVoiceInput();
+      return;
+    }
+    setVoiceError("");
+    voiceBasePromptRef.current = prompt;
+    voiceUserStoppedRef.current = false;
+
+    const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognitionCtor) {
+      startMediaRecorderFallback();
+      return;
+    }
+
+    try {
+      const recognition = new SpeechRecognitionCtor();
+      recognition.interimResults = true;
+      recognition.continuous = false;
+      recognition.lang = "en-PK";
+      recognitionRef.current = recognition;
+
+      recognition.onresult = (event) => {
+        let transcript = "";
+        for (let i = 0; i < event.results.length; i += 1) {
+          transcript += event.results[i][0]?.transcript || "";
+        }
+        setPrompt(mergeVoicePrompt(voiceBasePromptRef.current, transcript));
+      };
+
+      recognition.onerror = (event) => {
+        const errCode = event?.error || "";
+        if (errCode === "not-allowed" || errCode === "permission-denied") {
+          recognitionRef.current = null;
+          setVoiceError("Microphone permission was denied. Allow mic access in your browser settings and try again.");
+          setVoiceState("idle");
+          return;
+        }
+        if (errCode === "no-speech") {
+          recognitionRef.current = null;
+          setVoiceError("No speech detected. Please try speaking again.");
+          setVoiceState("idle");
+          return;
+        }
+        if (
+          !voiceUserStoppedRef.current
+          && (errCode === "network" || errCode === "service-not-allowed" || errCode === "audio-capture" || errCode === "aborted")
+        ) {
+          recognitionRef.current = null;
+          startMediaRecorderFallback();
+          return;
+        }
+        recognitionRef.current = null;
+        setVoiceState("idle");
+      };
+
+      recognition.onend = () => {
+        if (recognitionRef.current === recognition) {
+          recognitionRef.current = null;
+          setVoiceState((current) => (current === "listening" ? "idle" : current));
+          window.requestAnimationFrame(() => promptInput.current?.focus());
+        }
+      };
+
+      recognition.start();
+      setVoiceState("listening");
+    } catch {
+      recognitionRef.current = null;
+      startMediaRecorderFallback();
+    }
+  }
+
+  function stopVoiceInput() {
+    voiceUserStoppedRef.current = true;
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore stop errors
+      }
+      recognitionRef.current = null;
+      setVoiceState("idle");
+      return;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        cleanupMediaStream();
+        mediaRecorderRef.current = null;
+        setVoiceState("idle");
+      }
+      return;
+    }
+    cleanupMediaStream();
+    setVoiceState("idle");
+  }
 
   useEffect(() => {
     if (!auth?.token) return;
@@ -1302,6 +2004,7 @@ function App() {
   }
 
   async function sendMessage(text = prompt) {
+    if (voiceState === "listening") stopVoiceInput();
     const message = text.trim();
     if (!message || busy) return;
     setPrompt("");
@@ -1495,7 +2198,7 @@ function App() {
   if (!auth) return <AuthScreen onAuth={signIn} />;
 
   return <main className="workspace">
-    <NetworkBackground />
+    <NetworkBackground theme={theme} />
     <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
       <div className="sidebar-brand"><Brand compact /><button className="mobile-close" onClick={() => setSidebarOpen(false)}><X size={18} /></button></div>
       <button className="new-plan-button" onClick={() => { setMessages([]); setSelectedTrip(null); setDeskCountry(""); setError(""); setSidebarOpen(false); }}><Plus size={17} /> New trip</button>
@@ -1523,7 +2226,40 @@ function App() {
       <div className="sidebar-bottom"><div className="profile-row"><span className="avatar">{(auth.user?.username || "T").slice(0, 1).toUpperCase()}</span><div className="profile-meta"><b>{auth.user?.username || "Traveler"}</b><small>{auth.user?.email}</small></div><button className="logout-button" aria-label="Log out" title="Log out" onClick={signOut}><LogOut size={17} /></button></div></div>
     </aside>
     <section className="main-column">
-      <header className="topbar"><button className="mobile-menu" onClick={() => setSidebarOpen(true)}><Menu size={19} /></button><div className="breadcrumb"><span>YOUR WORKSPACE</span><ArrowRight size={13} /><b>TRIP PLANNER</b></div><div className="topbar-status"><span className="online-dot" /> YOUR AI TRAVEL COMPANION</div></header>
+      <header className="topbar">
+        <button className="mobile-menu" onClick={() => setSidebarOpen(true)}><Menu size={19} /></button>
+        <div className="breadcrumb"><span>YOUR WORKSPACE</span><ArrowRight size={13} /><b>TRIP PLANNER</b></div>
+        <div className="topbar-right">
+          <button
+            type="button"
+            className="live-map-header-btn"
+            onClick={() => {
+              setLiveMapTarget(null);
+              setLiveMapOpen(true);
+            }}
+            aria-label="Open Real-Time GPS Live Map"
+            title="Real-Time GPS Navigation & Live Map"
+          >
+            <GooglePinIcon size={15} />
+            <span>Live Map</span>
+          </button>
+          <button
+            type="button"
+            className="theme-toggle-pill"
+            onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
+            aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            title={theme === "dark" ? "Switch to Daylight Paper (Light)" : "Switch to Obsidian Black (Dark)"}
+          >
+            <span className={`theme-toggle-option ${theme === "dark" ? "active" : ""}`}>
+              <Moon size={12} /> Dark
+            </span>
+            <span className={`theme-toggle-option ${theme === "light" ? "active" : ""}`}>
+              <Sun size={12} /> Light
+            </span>
+          </button>
+          <div className="topbar-status"><span className="online-dot" /> YOUR AI TRAVEL COMPANION</div>
+        </div>
+      </header>
       <div className="chat-scroll" ref={chatScroll}>
         {messages.length === 0 ? <div className="welcome">
           {error && <div className="inline-error planner-error" role="alert">{error}</div>}
@@ -1543,16 +2279,49 @@ function App() {
             <div className="message-body"><div className="message-bubble"><FormattedReply text={message.text} /></div>{message.streaming && <div className="stream-status" role="status"><span className="stream-status-dot" />{message.status}</div>}{message.plan && <Itinerary
               plan={message.plan}
               onSelectHotel={selectHotel}
-              onShowPhotos={(hotelName) => sendMessage(`Show photos of ${hotelName} and its surroundings`)}
+              onShowPhotos={(hotel) => {
+                const hotelName = typeof hotel === "string" ? hotel : hotel.name;
+                const city = message.plan?.destination || (typeof hotel === "object" ? hotel.address : "") || "Pakistan";
+                sendMessage(`Show photos of ${hotelName} in ${city} and its surroundings`);
+              }}
               onChooseTransport={(mode) => sendMessage(`I choose ${mode.replace("_", " ")}`)}
               onReserveBus={reserveBus}
               onReserveHotel={reserveHotel}
+              onNavigate={(place) => {
+                setLiveMapTarget(place);
+                setLiveMapOpen(true);
+              }}
             />}</div>
           </div>)}
           {error && <div className="inline-error planner-error">{error}</div>}
         </div>}
       </div>
       <form className="composer" onSubmit={(event) => { event.preventDefault(); sendMessage(); }}>
+        {(voiceState !== "idle" || voiceError) && (
+          <div className="voice-status-bar" role="status" aria-live="polite">
+            {voiceState === "listening" && (
+              <div className="voice-recording-pill">
+                <span className="voice-pulse-dot" aria-hidden="true" />
+                <span>Listening…</span>
+                <span className="voice-wave-bars" aria-hidden="true">
+                  <i /><i /><i /><i />
+                </span>
+              </div>
+            )}
+            {voiceState === "transcribing" && (
+              <div className="voice-transcribing-pill">
+                <span className="stream-status-dot" aria-hidden="true" />
+                <span>Transcribing speech…</span>
+              </div>
+            )}
+            {voiceError && (
+              <div className="voice-error-pill" role="alert">
+                <span>{voiceError}</span>
+                <button type="button" aria-label="Dismiss microphone notice" onClick={() => setVoiceError("")}><X size={12} /></button>
+              </div>
+            )}
+          </div>
+        )}
         {draftDestination && (
           <div className="duration-chips-bar" role="group" aria-label={`Choose trip duration for ${draftDestination}`}>
             <span className="duration-chips-label">Duration for {draftDestination}:</span>
@@ -1569,14 +2338,14 @@ function App() {
           </div>
         )}
         <div
-          className={`max-w-[700px] mx-auto w-full flex items-center justify-between gap-3 px-6 py-3 bg-[#0b1324]/90 backdrop-blur-md border border-sky-400/25 focus-within:border-sky-400/60 shadow-[0_0_25px_rgba(14,165,233,0.12)] transition-[border-radius,border-color] duration-200 ${
+          className={`max-w-[700px] mx-auto w-full flex items-center justify-between gap-3 px-6 py-3 bg-white dark:bg-[#0D0D0D] backdrop-blur-md border border-[#E4E4E7] dark:border-[#262626] focus-within:border-[#09090B] dark:focus-within:border-white/50 shadow-[0_8px_24px_rgba(9,9,11,0.08)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.65)] transition-[border-radius,border-color,background-color] duration-200 ${
             isMultiline ? "rounded-[28px]" : "rounded-full"
           }`}
         >
           <textarea
             ref={promptInput}
             rows="1"
-            className="flex-1 min-w-0 w-full bg-transparent border-0 outline-none resize-none p-0 m-0 text-[15px] leading-[1.6] text-[#e2eaf2] placeholder:text-[#8297aa]"
+            className="flex-1 min-w-0 w-full bg-transparent border-0 outline-none resize-none p-0 m-0 text-[15px] leading-[1.6] text-[#09090B] dark:text-white placeholder:text-[#52525B] dark:placeholder:text-[#A3A3A3]"
             value={prompt}
             onChange={(event) => {
               const val = event.target.value;
@@ -1592,14 +2361,36 @@ function App() {
             placeholder="Tell me where you're dreaming of..."
             maxLength={3000}
           />
-          <button
-            type="submit"
-            aria-label="Send message"
-            disabled={!prompt.trim() || busy}
-            className="shrink-0 w-10 h-10 rounded-full flex items-center justify-center bg-sky-600 hover:bg-sky-500 text-sky-50 transition-colors disabled:opacity-45 disabled:hover:bg-sky-600"
-          >
-            <Send size={17} />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={startVoiceInput}
+              disabled={busy || voiceState === "transcribing"}
+              aria-label={voiceState === "listening" ? "Stop voice input" : "Start voice input"}
+              title={
+                voiceState === "listening"
+                  ? "Stop listening"
+                  : voiceState === "transcribing"
+                    ? "Transcribing speech…"
+                    : "Speak your trip request (English, Urdu, Roman Urdu)"
+              }
+              className={`voice-mic-btn ${
+                voiceState === "listening"
+                  ? "voice-mic-btn-active"
+                  : "text-[#52525B] hover:text-[#09090B] hover:bg-[#F1F5F9] dark:text-[#A3A3A3] dark:hover:text-white dark:hover:bg-[#141417]"
+              }`}
+            >
+              {voiceState === "listening" ? <Square size={14} fill="currentColor" /> : <Mic size={18} />}
+            </button>
+            <button
+              type="submit"
+              aria-label="Send message"
+              disabled={!prompt.trim() || busy || voiceState === "transcribing"}
+              className="shrink-0 w-10 h-10 rounded-full flex items-center justify-center bg-[#09090B] hover:bg-[#27272A] text-white dark:bg-white dark:hover:bg-neutral-200 dark:text-black transition-colors disabled:opacity-45"
+            >
+              <Send size={17} />
+            </button>
+          </div>
         </div>
         <p className="composer-disclaimer">Tripora only shares live details when verified by its travel data sources.</p>
       </form>
@@ -1647,6 +2438,13 @@ function App() {
     </div>}
     {receipt && <BookingReceiptModal receipt={receipt} passengerName={auth.user?.username} onClose={() => setReceipt(null)} />}
     {toast && <div className={`payment-toast ${toast.kind}`} role="status">{toast.text}<button aria-label="Dismiss notification" onClick={() => setToast(null)}><X size={16} /></button></div>}
+    <LiveMapNavigator
+      isOpen={liveMapOpen}
+      onClose={() => setLiveMapOpen(false)}
+      theme={theme}
+      activePlan={[...messages].reverse().find((m) => m.plan)?.plan || null}
+      initialDestination={liveMapTarget}
+    />
     <WhatsAppSupportWidget />
   </main>;
 }
