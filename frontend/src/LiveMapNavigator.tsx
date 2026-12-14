@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
+import { MapContainer, Marker, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import {
-  ArrowUpDown, Bike, Car, ChevronDown, Clock, Compass, Crosshair, Footprints,
-  LocateFixed, MapPin, Navigation, Search, Sparkles, X,
+  ArrowUp, ArrowUpDown, ArrowUpLeft, ArrowUpRight, Bike, Car, ChevronDown, ChevronLeft, ChevronRight,
+  Clock, Compass, CornerUpRight, Crosshair, Flag, Footprints, Layers, LocateFixed, MapPin, Navigation,
+  Play, RotateCw, Search, Sparkles, Square, X,
 } from "lucide-react";
 
 const GEOAPIFY_KEY = (import.meta.env.VITE_GEOAPIFY_API_KEY || "").trim();
@@ -16,6 +17,7 @@ export interface MapPlace {
   lat?: number | null;
   lng?: number | null;
   type?: "gps" | "hotel" | "attraction" | "custom";
+  photoUrl?: string | null;
 }
 
 interface RouteStep {
@@ -34,7 +36,7 @@ interface RouteResult {
 interface LiveMapNavigatorProps {
   isOpen: boolean;
   onClose: () => void;
-  theme: "dark" | "light";
+  theme?: "dark" | "light";
   activePlan?: any;
   initialDestination?: MapPlace | null;
 }
@@ -46,46 +48,43 @@ export function GooglePinIcon({ size = 16 }: { size?: number }) {
         d="M12 2C8.13 2 5 5.13 5 9c0 1.74.5 3.37 1.41 4.84.95 1.54 2.2 2.86 3.16 4.4.47.75.81 1.45 1.17 2.26.26.55.47 1.5 1.26 1.5s1-.95 1.25-1.5c.37-.81.7-1.51 1.17-2.26.96-1.54 2.21-2.86 3.16-4.4C18.5 12.37 19 10.74 19 9c0-3.87-3.13-7-7-7z"
         fill="#EA4335"
       />
-      <path d="M12 2C9.5 2 7.3 3.3 6.08 5.28L12 10.2V2z" fill="#4285F4" />
-      <path d="M6.08 5.28A6.96 6.96 0 0 0 5 9c0 1.74.5 3.37 1.41 4.84L12 10.2 6.08 5.28z" fill="#FBBC04" />
-      <path d="M6.41 13.84c.95 1.54 2.2 2.86 3.16 4.4.47.75.81 1.45 1.17 2.26.26.55.47 1.5 1.26 1.5V10.2l-5.59 3.64z" fill="#34A853" />
-      <circle cx="12" cy="9.2" r="2.7" fill="#FFFFFF" />
+      <circle cx="12" cy="9.2" r="2.7" fill="#8C1D18" />
     </svg>
   );
 }
 
-const gpsDotIcon = L.divIcon({
+// Google-Maps pulsing blue location dot (#1A73E8 + 3px white border + soft blue radar halo)
+const blueOriginDotIcon = L.divIcon({
   className: "live-gps-dot-marker",
   html: '<span class="live-gps-pulse"></span><span class="live-gps-core"></span>',
-  iconSize: [24, 24],
-  iconAnchor: [12, 12],
+  iconSize: [28, 28],
+  iconAnchor: [14, 14],
 });
 
-const originPinIcon = L.divIcon({
-  className: "live-origin-pin-marker",
-  html: '<span class="live-origin-core"></span>',
-  iconSize: [18, 18],
-  iconAnchor: [9, 9],
-});
-
+// Classic Google-Maps Red Teardrop Pin (#EA4335 with dark red inner dot and drop shadow)
 const destinationPinIcon = L.divIcon({
   className: "live-dest-pin-marker",
-  html: `<svg width="34" height="42" viewBox="0 0 24 30" aria-hidden="true">
-    <path d="M12 1C6.48 1 2 5.48 2 11c0 7.25 10 18 10 18s10-10.75 10-18c0-5.52-4.48-10-10-10z" fill="#EA4335" stroke="#FFFFFF" stroke-width="1.6"/>
-    <path d="M12 1C8.35 1 5.18 2.96 3.43 5.9L12 12.2V1z" fill="#4285F4"/>
-    <path d="M3.43 5.9A9.93 9.93 0 0 0 2 11c0 2.02.6 4.1 1.55 6.03L12 12.2 3.43 5.9z" fill="#FBBC04"/>
-    <circle cx="12" cy="11" r="3.4" fill="#FFFFFF"/>
+  html: `<svg width="36" height="46" viewBox="0 0 28 36" aria-hidden="true">
+    <path d="M14 1.5C7.1 1.5 1.5 7.1 1.5 14c0 9.1 11.2 19.6 12.1 20.4a.6.6 0 0 0 .8 0C15.3 33.6 26.5 23.1 26.5 14 26.5 7.1 20.9 1.5 14 1.5z" fill="#EA4335" stroke="#B31412" stroke-width="1.2"/>
+    <circle cx="14" cy="13.5" r="4.8" fill="#8C1D18"/>
   </svg>`,
-  iconSize: [34, 42],
-  iconAnchor: [17, 40],
-  popupAnchor: [0, -36],
+  iconSize: [36, 46],
+  iconAnchor: [18, 44],
+  popupAnchor: [0, -40],
 });
 
 const spotMarkerIcon = L.divIcon({
   className: "live-spot-pin-marker",
   html: '<span class="live-spot-dot"></span>',
-  iconSize: [14, 14],
-  iconAnchor: [7, 7],
+  iconSize: [16, 16],
+  iconAnchor: [8, 8],
+});
+
+const hotelSpotMarkerIcon = L.divIcon({
+  className: "live-spot-pin-marker",
+  html: '<span class="live-spot-dot live-spot-dot-hotel"></span>',
+  iconSize: [16, 16],
+  iconAnchor: [8, 8],
 });
 
 function haversineMeters(a: [number, number], b: [number, number]): number {
@@ -116,12 +115,208 @@ function formatDuration(seconds: number): string {
   return mins ? `${hours} hr ${mins} min` : `${hours} hr`;
 }
 
+function getPlaceCategoryLabel(type?: MapPlace["type"]): string {
+  if (type === "hotel") return "Hotel";
+  if (type === "attraction") return "Tourist Spot";
+  if (type === "gps") return "Your Location";
+  return "Place";
+}
+
+function getFallbackTravelPhoto(place?: MapPlace | null, tripDestination?: string): string {
+  const haystack = `${place?.name || ""} ${place?.address || ""} ${tripDestination || ""}`.toLowerCase();
+  if (/(hunza|passu|karimabad|baltit|attabad|gulmit|nagar)/.test(haystack)) return "/destinations/hunza.jpg";
+  if (/(skardu|shigar|kachura|shangrila|deosai|khaplu)/.test(haystack)) return "/destinations/skardu.jpg";
+  if (/(swat|kalam|malam|mingora|mahodand|bahrain)/.test(haystack)) return "/destinations/swat.jpg";
+  if (/(kashmir|neelum|muzaffarabad|rawalakot|arang|ratti|sharda|kel)/.test(haystack)) return "/destinations/azad-kashmir.jpg";
+  if (/(lahore|badshahi|minar|walled|fort|gulberg|model town)/.test(haystack)) return "/destinations/lahore.jpg";
+  if (/(gwadar|makran|ormara|pasni|karachi|clifton|balochistan)/.test(haystack)) return "/destinations/gwadar.jpg";
+  return "/destinations/hunza.jpg";
+}
+
+function findPlanPhoto(place: MapPlace, activePlan: any): string | null {
+  if (place.photoUrl) return place.photoUrl;
+  const targetName = (place.name || "").trim().toLowerCase();
+  if (!activePlan || !targetName) return null;
+
+  for (const h of activePlan.hotels || []) {
+    if (String(h?.name || "").trim().toLowerCase() === targetName) {
+      const candidate = h.photo_url || h.photo || h.image_url || h.image || h.thumbnail;
+      if (typeof candidate === "string" && /^https?:\/\//i.test(candidate)) return candidate;
+    }
+  }
+
+  for (const day of activePlan.itinerary_days || []) {
+    for (const act of day?.activities || []) {
+      if (String(act?.name || "").trim().toLowerCase() === targetName) {
+        const candidate = act.photo_url || act.photo || act.image_url || act.image || act.thumbnail;
+        if (typeof candidate === "string" && /^https?:\/\//i.test(candidate)) return candidate;
+      }
+    }
+  }
+
+  const images: any[] = Array.isArray(activePlan.images) ? activePlan.images : [];
+  if (images.length > 0) {
+    const words = targetName.split(/\s+/).filter((w) => w.length >= 4 && !/^(hotel|resort|park|road|city|pakistan)$/.test(w));
+    const exactMatch = images.find((img) => {
+      const haystack = `${img?.title || ""} ${img?.caption || ""}`.toLowerCase();
+      return words.some((word) => haystack.includes(word));
+    });
+    if (exactMatch?.image_url) return exactMatch.image_url;
+
+    const destLower = String(activePlan.destination || "").trim().toLowerCase();
+    const isTripPlace =
+      targetName === destLower ||
+      (activePlan.hotels || []).some((h: any) => String(h?.name || "").trim().toLowerCase() === targetName) ||
+      (activePlan.itinerary_days || []).some((d: any) =>
+        (d?.activities || []).some((a: any) => String(a?.name || "").trim().toLowerCase() === targetName),
+      );
+    if (isTripPlace) {
+      const byCategory = images.find((img) =>
+        place.type === "hotel"
+          ? /exterior|room|hotel/i.test(String(img?.category || img?.caption || ""))
+          : /surroundings|exterior/i.test(String(img?.category || img?.caption || "")),
+      );
+      if (byCategory?.image_url) return byCategory.image_url;
+      if (images[0]?.image_url) return images[0].image_url;
+    }
+  }
+
+  return null;
+}
+
+async function fetchWikimediaPlacePhoto(
+  place: MapPlace,
+  tripDestination: string | undefined,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const isRawPin = /^Pinned Spot \(/i.test(place.name);
+  const cleanName = isRawPin ? (place.address || tripDestination || "Pakistan").split(",")[0].trim() : place.name.trim();
+  if (!cleanName) return null;
+
+  const cityHint = (place.address || tripDestination || "")
+    .split(",")
+    .map((part) => part.trim())
+    .find((part) => part && part.toLowerCase() !== cleanName.toLowerCase() && !/^pakistan$/i.test(part));
+
+  const queries = Array.from(
+    new Set(
+      [
+        `${cleanName}${cityHint ? ` ${cityHint}` : ""} Pakistan`,
+        cleanName,
+      ].filter(Boolean),
+    ),
+  );
+
+  for (const query of queries) {
+    try {
+      const wikiParams = new URLSearchParams({
+        action: "query",
+        format: "json",
+        origin: "*",
+        generator: "search",
+        gsrsearch: query,
+        gsrlimit: "4",
+        prop: "pageimages",
+        piprop: "thumbnail",
+        pithumbsize: "640",
+      });
+      const res = await fetch(`https://en.wikipedia.org/w/api.php?${wikiParams.toString()}`, { signal });
+      if (res.ok) {
+        const data = await res.json();
+        const pages = Object.values(data?.query?.pages || {}) as any[];
+        pages.sort((a, b) => Number(a?.index || 99) - Number(b?.index || 99));
+        for (const page of pages) {
+          const src = page?.thumbnail?.source;
+          if (typeof src === "string" && /^https?:\/\//i.test(src) && !/(\.svg|logo|flag|map|coat_of_arms)/i.test(src)) {
+            return src;
+          }
+        }
+      }
+    } catch (err: any) {
+      if (err?.name === "AbortError") throw err;
+    }
+  }
+
+  try {
+    const commonsParams = new URLSearchParams({
+      action: "query",
+      format: "json",
+      origin: "*",
+      generator: "search",
+      gsrsearch: queries[0],
+      gsrnamespace: "6",
+      gsrlimit: "6",
+      prop: "imageinfo",
+      iiprop: "url",
+      iiurlwidth: "640",
+    });
+    const res = await fetch(`https://commons.wikimedia.org/w/api.php?${commonsParams.toString()}`, { signal });
+    if (res.ok) {
+      const data = await res.json();
+      const pages = Object.values(data?.query?.pages || {}) as any[];
+      for (const page of pages) {
+        const info = page?.imageinfo?.[0];
+        const url = info?.thumburl || info?.url;
+        if (
+          typeof url === "string" &&
+          /\.(jpe?g|png|webp)(\?|$)/i.test(url) &&
+          !/(logo|icon|map|flag|locator|coat_of_arms)/i.test(url)
+        ) {
+          return url;
+        }
+      }
+    }
+  } catch (err: any) {
+    if (err?.name === "AbortError") throw err;
+  }
+
+  return null;
+}
+
+function getManeuverIcon(instruction: string) {
+  const lower = instruction.toLowerCase();
+  if (lower.includes("arrive") || lower.includes("destination")) return Flag;
+  if (lower.includes("u-turn") || lower.includes("roundabout")) return RotateCw;
+  if (lower.includes("left")) return ArrowUpLeft;
+  if (lower.includes("right")) return ArrowUpRight;
+  return ArrowUp;
+}
+
+function MapSizeObserver() {
+  const map = useMap();
+
+  useEffect(() => {
+    const container = map.getContainer();
+    let frame = 0;
+    const invalidateSize = () => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => map.invalidateSize({ pan: false }));
+    };
+    const observer = new ResizeObserver(invalidateSize);
+    observer.observe(container);
+    if (container.parentElement) observer.observe(container.parentElement);
+    invalidateSize();
+    const timer = window.setTimeout(invalidateSize, 250);
+
+    return () => {
+      observer.disconnect();
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [map]);
+
+  return null;
+}
+
 function MapController({
   originCoords,
   destCoords,
   routeCoords,
   gpsCoords,
   followGps,
+  liveNavActive,
+  startNavSignal,
+  fitRouteSignal,
   recenterSignal,
   onMapClick,
   onUserDrag,
@@ -131,6 +326,9 @@ function MapController({
   routeCoords: [number, number][];
   gpsCoords: [number, number] | null;
   followGps: boolean;
+  liveNavActive: boolean;
+  startNavSignal: number;
+  fitRouteSignal: number;
   recenterSignal: number;
   onMapClick: (lat: number, lng: number) => void;
   onUserDrag: () => void;
@@ -151,41 +349,75 @@ function MapController({
     },
   });
 
+  // Follow user's live GPS dot while active navigation is running
   useEffect(() => {
     if (followGps && gpsCoords) {
       map.panTo(gpsCoords, { animate: true });
     }
   }, [map, followGps, gpsCoords?.[0], gpsCoords?.[1]]);
 
+  // Smooth zoom onto the blue user dot (zoom 16) when Start Navigation is triggered
   useEffect(() => {
+    if (!startNavSignal) return;
+    const focus = gpsCoords || originCoords || destCoords;
+    if (focus) {
+      map.flyTo(focus, 16, { duration: 0.85 });
+    }
+  }, [map, startNavSignal]);
+
+  // Fit route or selected markers when not actively locked in turn-by-turn zoom 16
+  useEffect(() => {
+    if (liveNavActive) return;
     if (routeCoords.length > 1) {
       const bounds = L.latLngBounds(routeCoords);
-      map.fitBounds(bounds, { padding: [46, 46], maxZoom: 15 });
+      map.fitBounds(bounds, { paddingTopLeft: [48, 48], paddingBottomRight: [48, 96], maxZoom: 15 });
     } else if (originCoords && destCoords) {
       const bounds = L.latLngBounds([originCoords, destCoords]);
-      map.fitBounds(bounds, { padding: [54, 54], maxZoom: 14 });
+      map.fitBounds(bounds, { padding: [60, 60], maxZoom: 14 });
     } else if (destCoords) {
-      map.setView(destCoords, 11, { animate: true });
+      map.setView(destCoords, 13, { animate: true });
     } else if (originCoords) {
-      map.setView(originCoords, 11, { animate: true });
+      map.setView(originCoords, 12, { animate: true });
     }
-  }, [map, routeCoords, originCoords?.[0], originCoords?.[1], destCoords?.[0], destCoords?.[1]]);
+  }, [map, liveNavActive, routeCoords, originCoords?.[0], originCoords?.[1], destCoords?.[0], destCoords?.[1]]);
+
+  // Explicit "Directions" button click re-frames the full shortest route
+  useEffect(() => {
+    if (!fitRouteSignal) return;
+    if (routeCoords.length > 1) {
+      map.fitBounds(L.latLngBounds(routeCoords), { paddingTopLeft: [48, 48], paddingBottomRight: [48, 96], maxZoom: 15 });
+    } else if (originCoords && destCoords) {
+      map.fitBounds(L.latLngBounds([originCoords, destCoords]), { padding: [60, 60], maxZoom: 14 });
+    } else if (destCoords) {
+      map.flyTo(destCoords, 13, { duration: 0.65 });
+    }
+  }, [map, fitRouteSignal]);
 
   useEffect(() => {
     if (!recenterSignal) return;
-    if (gpsCoords) {
+    const focus = gpsCoords || originCoords;
+    if (liveNavActive && focus) {
+      map.flyTo(focus, 16, { duration: 0.7 });
+    } else if (gpsCoords) {
       map.flyTo(gpsCoords, Math.max(map.getZoom(), 15), { duration: 0.7 });
     } else if (routeCoords.length > 1) {
-      map.fitBounds(L.latLngBounds(routeCoords), { padding: [46, 46], maxZoom: 15 });
+      map.fitBounds(L.latLngBounds(routeCoords), { padding: [54, 54], maxZoom: 15 });
     } else if (destCoords) {
-      map.flyTo(destCoords, 11, { duration: 0.7 });
+      map.flyTo(destCoords, 13, { duration: 0.7 });
     }
   }, [map, recenterSignal]);
 
   return null;
 }
 
-async function searchPlacesPakistan(query: string, limit = 5): Promise<MapPlace[]> {
+function inferGeoapifyPlaceType(properties: any): MapPlace["type"] {
+  const categories = Array.isArray(properties?.categories) ? properties.categories.join(" ") : "";
+  if (/accommodation|hotel|lodging|guest_house|resort/i.test(categories)) return "hotel";
+  if (/tourism|natural|heritage|entertainment|leisure|landmark/i.test(categories)) return "attraction";
+  return "custom";
+}
+
+async function searchPlacesPakistan(query: string, limit = 6): Promise<MapPlace[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
 
@@ -203,11 +435,11 @@ async function searchPlacesPakistan(query: string, limit = 5): Promise<MapPlace[
         const places: MapPlace[] = (data?.features || [])
           .filter((f: any) => Array.isArray(f?.geometry?.coordinates))
           .map((f: any) => ({
-            name: f.properties?.name || f.properties?.city || f.properties?.formatted || trimmed,
+            name: f.properties?.name || f.properties?.address_line1 || f.properties?.city || f.properties?.formatted || trimmed,
             address: f.properties?.formatted || "",
             lat: Number(f.geometry.coordinates[1]),
             lng: Number(f.geometry.coordinates[0]),
-            type: "custom",
+            type: inferGeoapifyPlaceType(f.properties),
           }));
         if (places.length > 0) return places;
       }
@@ -235,7 +467,7 @@ async function searchPlacesPakistan(query: string, limit = 5): Promise<MapPlace[
         address: String(row.display_name || ""),
         lat: Number(row.lat),
         lng: Number(row.lon),
-        type: "custom" as const,
+        type: /hotel|guest_house|resort|hostel/i.test(String(row.type || "")) ? "hotel" : "custom",
       }));
   } catch {
     return [];
@@ -261,11 +493,11 @@ async function geocodePlaceInPakistan(query: string): Promise<MapPlace | null> {
         const coords = feature?.geometry?.coordinates;
         if (Array.isArray(coords) && coords.length >= 2) {
           return {
-            name: trimmed,
+            name: feature?.properties?.name || trimmed,
             address: feature?.properties?.formatted || trimmed,
             lat: Number(coords[1]),
             lng: Number(coords[0]),
-            type: "custom",
+            type: inferGeoapifyPlaceType(feature?.properties),
           };
         }
       }
@@ -278,7 +510,7 @@ async function geocodePlaceInPakistan(query: string): Promise<MapPlace | null> {
   return fallback[0] || null;
 }
 
-async function reverseGeocodePakistan(lat: number, lng: number): Promise<string | null> {
+async function reverseGeocodePakistan(lat: number, lng: number): Promise<MapPlace | null> {
   if (GEOAPIFY_KEY) {
     try {
       const res = await fetch(
@@ -286,8 +518,17 @@ async function reverseGeocodePakistan(lat: number, lng: number): Promise<string 
       );
       if (res.ok) {
         const data = await res.json();
-        const formatted = data?.features?.[0]?.properties?.formatted;
-        if (formatted) return String(formatted);
+        const props = data?.features?.[0]?.properties;
+        const formatted = props?.formatted;
+        if (formatted) {
+          return {
+            name: props?.name || props?.street || props?.suburb || props?.city || String(formatted).split(",")[0].trim(),
+            address: String(formatted),
+            lat,
+            lng,
+            type: inferGeoapifyPlaceType(props),
+          };
+        }
       }
     } catch {
       // fall through to Nominatim
@@ -300,7 +541,14 @@ async function reverseGeocodePakistan(lat: number, lng: number): Promise<string 
     );
     if (!res.ok) return null;
     const data = await res.json();
-    return data?.display_name ? String(data.display_name) : null;
+    if (!data?.display_name) return null;
+    return {
+      name: data.name || String(data.display_name).split(",")[0].trim(),
+      address: String(data.display_name),
+      lat,
+      lng,
+      type: "custom",
+    };
   } catch {
     return null;
   }
@@ -399,7 +647,6 @@ async function fetchRouteWithFallback(
 export default function LiveMapNavigator({
   isOpen,
   onClose,
-  theme,
   activePlan,
   initialDestination,
 }: LiveMapNavigatorProps) {
@@ -416,15 +663,26 @@ export default function LiveMapNavigator({
   const [gpsStatus, setGpsStatus] = useState("");
   const [liveNavActive, setLiveNavActive] = useState(false);
   const [followGps, setFollowGps] = useState(false);
+  const [startNavSignal, setStartNavSignal] = useState(0);
+  const [fitRouteSignal, setFitRouteSignal] = useState(0);
   const [recenterSignal, setRecenterSignal] = useState(0);
   const [travelMode, setTravelMode] = useState<"drive" | "motorcycle" | "walk">("drive");
   const [route, setRoute] = useState<RouteResult | null>(null);
   const [routeLoading, setRouteLoading] = useState(false);
   const [routeError, setRouteError] = useState("");
-  const [tileFallback, setTileFallback] = useState(!GEOAPIFY_KEY);
+  const [routeNonce, setRouteNonce] = useState(0);
+  const [mapLayer, setMapLayer] = useState<"map" | "terrain">("map");
+  const [mapTileFallback, setMapTileFallback] = useState(!GEOAPIFY_KEY);
+  const [terrainTileFallback, setTerrainTileFallback] = useState(!GEOAPIFY_KEY);
+  const [previewDismissed, setPreviewDismissed] = useState(false);
+  const [placePhotoUrl, setPlacePhotoUrl] = useState<string>("");
+  const [placePhotoLoading, setPlacePhotoLoading] = useState(false);
+  const [activeStepIndex, setActiveStepIndex] = useState(0);
   const watchIdRef = useRef<number | null>(null);
   const lastRoutedOriginRef = useRef<[number, number] | null>(null);
   const lastRoutedAtRef = useRef<number>(0);
+  const photoCacheRef = useRef<Map<string, string>>(new Map());
+  const originInputRef = useRef<HTMLInputElement | null>(null);
 
   const tripPlaces = useMemo<MapPlace[]>(() => {
     const items: MapPlace[] = [];
@@ -443,6 +701,7 @@ export default function LiveMapNavigator({
         lat: typeof h.lat === "number" ? h.lat : null,
         lng: typeof h.lng === "number" ? h.lng : null,
         type: "hotel",
+        photoUrl: h.photo_url || h.photo || h.image_url || h.image || null,
       });
     });
 
@@ -454,6 +713,7 @@ export default function LiveMapNavigator({
           lat: typeof act.lat === "number" ? act.lat : null,
           lng: typeof act.lng === "number" ? act.lng : null,
           type: "attraction",
+          photoUrl: act.photo_url || act.photo || act.image_url || act.image || null,
         });
       });
     });
@@ -481,7 +741,6 @@ export default function LiveMapNavigator({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, onClose]);
 
-  // Request initial GPS when modal opens
   function requestCurrentGps(setAsOrigin = true) {
     if (!navigator.geolocation) {
       setUsingGpsOrigin(false);
@@ -528,6 +787,16 @@ export default function LiveMapNavigator({
     requestCurrentGps(true);
   }, [isOpen]);
 
+  function selectDestinationPlace(place: MapPlace) {
+    setDestination(place);
+    setDestQuery(place.name);
+    setDestSuggestions([]);
+    setDestFocused(false);
+    setPreviewDismissed(false);
+    setRouteError("");
+    setActiveStepIndex(0);
+  }
+
   // Handle initialDestination passed from Navigate button or active plan center
   useEffect(() => {
     if (!isOpen) return;
@@ -535,6 +804,7 @@ export default function LiveMapNavigator({
 
     async function applyTarget(target: MapPlace) {
       setDestQuery(target.name);
+      setPreviewDismissed(false);
       if (typeof target.lat === "number" && typeof target.lng === "number") {
         setDestination(target);
         return;
@@ -554,17 +824,15 @@ export default function LiveMapNavigator({
     } else if (!destination && activePlan?.destination) {
       const firstCoordPlace = tripPlaces.find((p) => typeof p.lat === "number" && typeof p.lng === "number");
       if (firstCoordPlace) {
-        setDestination(firstCoordPlace);
-        setDestQuery(firstCoordPlace.name);
+        selectDestinationPlace(firstCoordPlace);
       } else if (Array.isArray(activePlan.map_center) && activePlan.map_center.length === 2) {
-        setDestination({
+        selectDestinationPlace({
           name: activePlan.destination,
           address: `${activePlan.destination}, Pakistan`,
           lat: Number(activePlan.map_center[0]),
           lng: Number(activePlan.map_center[1]),
           type: "attraction",
         });
-        setDestQuery(activePlan.destination);
       }
     }
 
@@ -573,7 +841,53 @@ export default function LiveMapNavigator({
     };
   }, [isOpen, initialDestination]);
 
-  // Live GPS Watch Mode
+  // Resolve real photo for selected destination (plan data -> Wikimedia/Wikipedia -> fallback)
+  useEffect(() => {
+    if (!isOpen || !destination) {
+      setPlacePhotoUrl("");
+      setPlacePhotoLoading(false);
+      return;
+    }
+
+    const fallback = getFallbackTravelPhoto(destination, activePlan?.destination);
+    const planPhoto = findPlanPhoto(destination, activePlan);
+    if (planPhoto) {
+      setPlacePhotoUrl(planPhoto);
+      setPlacePhotoLoading(false);
+      return;
+    }
+
+    const cacheKey = `${destination.name}|${destination.address || ""}`.toLowerCase();
+    const cached = photoCacheRef.current.get(cacheKey);
+    if (cached) {
+      setPlacePhotoUrl(cached);
+      setPlacePhotoLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setPlacePhotoUrl(fallback);
+    setPlacePhotoLoading(true);
+
+    fetchWikimediaPlacePhoto(destination, activePlan?.destination, controller.signal)
+      .then((foundUrl) => {
+        const finalUrl = foundUrl || fallback;
+        photoCacheRef.current.set(cacheKey, finalUrl);
+        setPlacePhotoUrl(finalUrl);
+      })
+      .catch((err) => {
+        if (err?.name !== "AbortError") {
+          setPlacePhotoUrl(fallback);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPlacePhotoLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [isOpen, destination?.name, destination?.address, activePlan]);
+
+  // Live GPS Watch Mode when Turn-by-Turn Navigation is active
   useEffect(() => {
     if (!isOpen || !liveNavActive) {
       if (watchIdRef.current !== null && navigator.geolocation) {
@@ -583,8 +897,9 @@ export default function LiveMapNavigator({
       return;
     }
     if (!navigator.geolocation) {
-      setGpsStatus("Live GPS tracking is not supported in this browser.");
-      setLiveNavActive(false);
+      if (!origin) {
+        setGpsStatus("Live GPS tracking is not supported in this browser. Showing route preview.");
+      }
       return;
     }
 
@@ -599,7 +914,7 @@ export default function LiveMapNavigator({
         }
       },
       (err) => {
-        setGpsStatus(err.code === 1 ? "GPS permission denied." : "Waiting for GPS signal…");
+        setGpsStatus(err.code === 1 ? "GPS permission denied — navigating with selected start point." : "Waiting for GPS signal…");
       },
       { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 },
     );
@@ -612,7 +927,7 @@ export default function LiveMapNavigator({
     };
   }, [isOpen, liveNavActive, usingGpsOrigin]);
 
-  // Pakistan Autocomplete (Origin: Geoapify with Nominatim fallback)
+  // Pakistan Geoapify Autocomplete (Origin)
   useEffect(() => {
     if (!isOpen || !originFocused) return;
     const trimmed = originQuery.trim();
@@ -621,13 +936,13 @@ export default function LiveMapNavigator({
       return;
     }
     const timer = window.setTimeout(async () => {
-      const places = await searchPlacesPakistan(trimmed, 5);
+      const places = await searchPlacesPakistan(trimmed, 6);
       setOriginSuggestions(places);
-    }, 260);
+    }, 240);
     return () => window.clearTimeout(timer);
   }, [isOpen, originFocused, originQuery]);
 
-  // Pakistan Autocomplete (Destination: Geoapify with Nominatim fallback)
+  // Pakistan Geoapify Autocomplete (Destination)
   useEffect(() => {
     if (!isOpen || !destFocused) return;
     const trimmed = destQuery.trim();
@@ -636,13 +951,13 @@ export default function LiveMapNavigator({
       return;
     }
     const timer = window.setTimeout(async () => {
-      const places = await searchPlacesPakistan(trimmed, 5);
+      const places = await searchPlacesPakistan(trimmed, 6);
       setDestSuggestions(places);
-    }, 260);
+    }, 240);
     return () => window.clearTimeout(timer);
   }, [isOpen, destFocused, destQuery]);
 
-  // Fetch Route whenever origin, destination, or travelMode changes (Geoapify with OSRM fallback)
+  // Fetch Route whenever origin, destination, travelMode, or routeNonce changes
   useEffect(() => {
     if (!isOpen) return;
     if (typeof origin?.lat !== "number" || typeof origin?.lng !== "number") return;
@@ -651,7 +966,7 @@ export default function LiveMapNavigator({
     const currentOrigin: [number, number] = [origin.lat, origin.lng];
     const currentDest: [number, number] = [destination.lat, destination.lng];
 
-    if (liveNavActive && lastRoutedOriginRef.current) {
+    if (liveNavActive && lastRoutedOriginRef.current && routeNonce === 0) {
       const movedMeters = haversineMeters(lastRoutedOriginRef.current, currentOrigin);
       const elapsedMs = Date.now() - lastRoutedAtRef.current;
       if (movedMeters < 35 && elapsedMs < 8000) {
@@ -668,6 +983,7 @@ export default function LiveMapNavigator({
         lastRoutedOriginRef.current = currentOrigin;
         lastRoutedAtRef.current = Date.now();
         setRoute(result);
+        setActiveStepIndex(0);
       })
       .catch((err) => {
         if (err.name === "AbortError") return;
@@ -679,7 +995,7 @@ export default function LiveMapNavigator({
       });
 
     return () => controller.abort();
-  }, [isOpen, origin?.lat, origin?.lng, destination?.lat, destination?.lng, travelMode]);
+  }, [isOpen, origin?.lat, origin?.lng, destination?.lat, destination?.lng, travelMode, routeNonce]);
 
   if (!isOpen) return null;
 
@@ -699,17 +1015,42 @@ export default function LiveMapNavigator({
     ? new Date(Date.now() + route.timeSeconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : null;
 
-  const useGeoapifyTiles = Boolean(GEOAPIFY_KEY) && !tileFallback;
-  const tileUrl = useGeoapifyTiles
-    ? theme === "dark"
-      ? `https://maps.geoapify.com/v1/tile/dark-matter-purple-roads/{z}/{x}/{y}.png?apiKey=${GEOAPIFY_KEY}`
-      : `https://maps.geoapify.com/v1/tile/osm-bright/{z}/{x}/{y}.png?apiKey=${GEOAPIFY_KEY}`
-    : theme === "dark"
-      ? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-      : "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
-  const tileAttribution = useGeoapifyTiles
-    ? '&copy; <a href="https://www.geoapify.com/">Geoapify</a> &copy; OpenStreetMap'
-    : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; CARTO';
+  const straightLineMeters =
+    destCoords && (gpsCoords || originCoords)
+      ? haversineMeters((gpsCoords || originCoords) as [number, number], destCoords)
+      : null;
+
+  // Always use crisp bright Google-Maps-style street tiles (osm-bright) or terrain/toner view
+  const useGeoapifyMapTiles = Boolean(GEOAPIFY_KEY) && !mapTileFallback;
+  const useGeoapifyTerrainTiles = Boolean(GEOAPIFY_KEY) && !terrainTileFallback;
+  const tileUrl =
+    mapLayer === "map"
+      ? useGeoapifyMapTiles
+        ? `https://maps.geoapify.com/v1/tile/osm-bright/{z}/{x}/{y}.png?apiKey=${GEOAPIFY_KEY}`
+        : "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+      : useGeoapifyTerrainTiles
+        ? `https://maps.geoapify.com/v1/tile/toner/{z}/{x}/{y}.png?apiKey=${GEOAPIFY_KEY}`
+        : "https://tile.opentopomap.org/{z}/{x}/{y}.png";
+
+  const tileAttribution =
+    mapLayer === "map"
+      ? useGeoapifyMapTiles
+        ? '&copy; <a href="https://www.geoapify.com/">Geoapify</a> &copy; OpenStreetMap'
+        : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+      : useGeoapifyTerrainTiles
+        ? '&copy; <a href="https://www.geoapify.com/">Geoapify</a> &copy; OpenStreetMap'
+        : '&copy; <a href="https://opentopomap.org">OpenTopoMap</a> &copy; OpenStreetMap';
+
+  const travelModeLabel = travelMode === "drive" ? "Drive" : travelMode === "motorcycle" ? "Bike" : "Walk";
+  const navSteps = route?.steps?.length
+    ? route.steps
+    : destination
+      ? [{ instruction: `Head toward ${destination.name}`, distanceMeters: route?.distanceMeters || straightLineMeters || 0, timeSeconds: route?.timeSeconds || 0 }]
+      : [];
+  const safeStepIdx = Math.min(activeStepIndex, Math.max(0, navSteps.length - 1));
+  const currentStep = navSteps[safeStepIdx] || null;
+  const nextStep = navSteps[safeStepIdx + 1] || null;
+  const CurrentManeuverIcon = currentStep ? getManeuverIcon(currentStep.instruction) : ArrowUp;
 
   function handleSwap() {
     const prevOrigin = origin;
@@ -721,6 +1062,7 @@ export default function LiveMapNavigator({
     setDestination(prevOrigin);
     setOriginQuery(prevDestQuery);
     setDestQuery(prevOriginQuery);
+    setPreviewDismissed(false);
     lastRoutedOriginRef.current = null;
   }
 
@@ -729,14 +1071,15 @@ export default function LiveMapNavigator({
     if (!selected) return;
     setDestQuery(selected.name);
     setDestSuggestions([]);
+    setPreviewDismissed(false);
     if (typeof selected.lat === "number" && typeof selected.lng === "number") {
-      setDestination(selected);
+      selectDestinationPlace(selected);
       return;
     }
     const query = [selected.name, selected.address || activePlan?.destination, "Pakistan"].filter(Boolean).join(", ");
     const geocoded = await geocodePlaceInPakistan(query).catch(() => null);
     if (geocoded) {
-      setDestination({ ...selected, lat: geocoded.lat, lng: geocoded.lng });
+      selectDestinationPlace({ ...selected, lat: geocoded.lat, lng: geocoded.lng, address: selected.address || geocoded.address });
     } else {
       setRouteError(`Could not find coordinates for "${selected.name}". Click on the map or use search.`);
     }
@@ -744,14 +1087,43 @@ export default function LiveMapNavigator({
 
   async function handleMapClick(lat: number, lng: number) {
     const label = `Pinned Spot (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
-    setDestination({ name: label, address: label, lat, lng, type: "custom" });
-    setDestQuery(label);
-    setRouteError("");
-    const formatted = await reverseGeocodePakistan(lat, lng);
-    if (formatted) {
-      setDestination({ name: formatted, address: formatted, lat, lng, type: "custom" });
-      setDestQuery(formatted);
+    selectDestinationPlace({ name: label, address: "Locating address…", lat, lng, type: "custom" });
+    const resolved = await reverseGeocodePakistan(lat, lng);
+    if (resolved) {
+      setDestination(resolved);
+      setDestQuery(resolved.name);
     }
+  }
+
+  function handleCardDirections() {
+    if (!originCoords) {
+      requestCurrentGps(true);
+      originInputRef.current?.focus();
+      return;
+    }
+    setLiveNavActive(false);
+    setFollowGps(false);
+    lastRoutedOriginRef.current = null;
+    setRouteNonce((n) => n + 1);
+    setFitRouteSignal((n) => n + 1);
+  }
+
+  function startLiveNavigation() {
+    if (!destination) return;
+    if (!originCoords) {
+      requestCurrentGps(true);
+    }
+    setLiveNavActive(true);
+    setFollowGps(true);
+    setActiveStepIndex(0);
+    setStartNavSignal((n) => n + 1);
+  }
+
+  function stopLiveNavigation() {
+    setLiveNavActive(false);
+    setFollowGps(false);
+    setPreviewDismissed(false);
+    setFitRouteSignal((n) => n + 1);
   }
 
   return (
@@ -784,6 +1156,7 @@ export default function LiveMapNavigator({
                 <div className="live-map-input-box">
                   <Search size={14} />
                   <input
+                    ref={originInputRef}
                     id="live-map-origin"
                     type="text"
                     value={originQuery}
@@ -857,7 +1230,7 @@ export default function LiveMapNavigator({
                     id="live-map-dest"
                     type="text"
                     value={destQuery}
-                    placeholder="Search destination or click map…"
+                    placeholder="Search hotel, monument, city in Pakistan…"
                     onFocus={() => setDestFocused(true)}
                     onBlur={() => window.setTimeout(() => setDestFocused(false), 180)}
                     onChange={(event) => setDestQuery(event.target.value)}
@@ -866,10 +1239,7 @@ export default function LiveMapNavigator({
                         event.preventDefault();
                         const match = destSuggestions[0] || (await geocodePlaceInPakistan(destQuery));
                         if (match) {
-                          setDestination(match);
-                          setDestQuery(match.name);
-                          setDestSuggestions([]);
-                          setDestFocused(false);
+                          selectDestinationPlace(match);
                         }
                       }
                     }}
@@ -881,11 +1251,7 @@ export default function LiveMapNavigator({
                       <li key={`${place.name}-${index}`}>
                         <button
                           type="button"
-                          onMouseDown={() => {
-                            setDestination(place);
-                            setDestQuery(place.name);
-                            setDestSuggestions([]);
-                          }}
+                          onMouseDown={() => selectDestinationPlace(place)}
                         >
                           <MapPin size={13} />
                           <span><b>{place.name}</b><small>{place.address}</small></span>
@@ -945,10 +1311,11 @@ export default function LiveMapNavigator({
               <button
                 type="button"
                 className={`live-map-start-btn ${liveNavActive ? "tracking" : ""}`}
-                onClick={() => setLiveNavActive((current) => !current)}
+                disabled={!destination}
+                onClick={() => (liveNavActive ? stopLiveNavigation() : startLiveNavigation())}
               >
                 <Navigation size={14} />
-                <span>{liveNavActive ? "Stop Live GPS Navigation" : "Start Live GPS Navigation"}</span>
+                <span>{liveNavActive ? "Stop Live Navigation" : "Start Navigation"}</span>
               </button>
               <button
                 type="button"
@@ -991,7 +1358,11 @@ export default function LiveMapNavigator({
                 </div>
                 <ol className="live-map-steps">
                   {route.steps.length ? route.steps.map((step, index) => (
-                    <li key={`${step.instruction}-${index}`}>
+                    <li
+                      key={`${step.instruction}-${index}`}
+                      className={liveNavActive && index === safeStepIdx ? "active-step" : ""}
+                      onClick={() => setActiveStepIndex(index)}
+                    >
                       <span className="live-map-step-num">{index + 1}</span>
                       <div>
                         <b>{step.instruction}</b>
@@ -1017,14 +1388,16 @@ export default function LiveMapNavigator({
         </aside>
 
         <div className="live-map-canvas-wrap">
-          <MapContainer center={initialCenter} zoom={11} className="live-map-leaflet">
+          <MapContainer center={initialCenter} zoom={12} className="live-map-leaflet">
+            <MapSizeObserver />
             <TileLayer
-              key={tileUrl}
+              key={`${mapLayer}-${tileUrl}`}
               attribution={tileAttribution}
               url={tileUrl}
               eventHandlers={{
                 tileerror: () => {
-                  if (!tileFallback) setTileFallback(true);
+                  if (mapLayer === "map" && !mapTileFallback) setMapTileFallback(true);
+                  if (mapLayer === "terrain" && !terrainTileFallback) setTerrainTileFallback(true);
                 },
               }}
             />
@@ -1034,6 +1407,9 @@ export default function LiveMapNavigator({
               routeCoords={route?.coordinates || []}
               gpsCoords={gpsCoords}
               followGps={followGps}
+              liveNavActive={liveNavActive}
+              startNavSignal={startNavSignal}
+              fitRouteSignal={fitRouteSignal}
               recenterSignal={recenterSignal}
               onMapClick={handleMapClick}
               onUserDrag={() => setFollowGps(false)}
@@ -1041,13 +1417,19 @@ export default function LiveMapNavigator({
 
             {route?.coordinates?.length ? (
               <>
-                <Polyline positions={route.coordinates} pathOptions={{ color: "#60a5fa", weight: 11, opacity: 0.28 }} />
-                <Polyline positions={route.coordinates} pathOptions={{ color: "#2563eb", weight: 5.5, opacity: 0.95 }} />
+                <Polyline
+                  positions={route.coordinates}
+                  pathOptions={{ color: "#1557B0", weight: 7, opacity: 0.95, lineCap: "round", lineJoin: "round" }}
+                />
+                <Polyline
+                  positions={route.coordinates}
+                  pathOptions={{ color: "#1A73E8", weight: 5, opacity: 1, lineCap: "round", lineJoin: "round" }}
+                />
               </>
             ) : null}
 
             {gpsCoords && (
-              <Marker position={gpsCoords} icon={gpsDotIcon}>
+              <Marker position={gpsCoords} icon={blueOriginDotIcon}>
                 <Popup>
                   <b>Your Live GPS Location</b>
                   <br />
@@ -1057,7 +1439,7 @@ export default function LiveMapNavigator({
             )}
 
             {originCoords && (!gpsCoords || !usingGpsOrigin) && (
-              <Marker position={originCoords} icon={originPinIcon}>
+              <Marker position={originCoords} icon={blueOriginDotIcon}>
                 <Popup>
                   <b>Start: {origin?.name}</b>
                   {origin?.address && <><br />{origin.address}</>}
@@ -1068,7 +1450,7 @@ export default function LiveMapNavigator({
             {destCoords && (
               <Marker position={destCoords} icon={destinationPinIcon}>
                 <Popup>
-                  <b>Destination: {destination?.name}</b>
+                  <b>{destination?.name}</b>
                   {destination?.address && <><br />{destination.address}</>}
                 </Popup>
               </Marker>
@@ -1077,28 +1459,174 @@ export default function LiveMapNavigator({
             {tripPlaces
               .filter((p) => typeof p.lat === "number" && typeof p.lng === "number" && p.name !== destination?.name)
               .map((place) => (
-                <Marker key={place.name} position={[place.lat as number, place.lng as number]} icon={spotMarkerIcon}>
-                  <Popup>
-                    <div className="live-map-popup">
-                      <b>{place.name}</b>
-                      {place.address && <small>{place.address}</small>}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDestination(place);
-                          setDestQuery(place.name);
-                        }}
-                      >
-                        Navigate Here
-                      </button>
-                    </div>
-                  </Popup>
+                <Marker
+                  key={place.name}
+                  position={[place.lat as number, place.lng as number]}
+                  icon={place.type === "hotel" ? hotelSpotMarkerIcon : spotMarkerIcon}
+                  eventHandlers={{
+                    click: () => selectDestinationPlace(place),
+                  }}
+                >
+                  <Tooltip direction="top" offset={[0, -8]}>
+                    {place.name}
+                  </Tooltip>
                 </Marker>
               ))}
           </MapContainer>
-          <div className="live-map-hint-pill">
-            Click anywhere on the map to set destination pin
+
+          {/* Active Turn-by-Turn Navigation Top Banner */}
+          {liveNavActive && destination && (
+            <div className="gmaps-nav-banner" role="region" aria-label="Turn-by-turn navigation instruction">
+              <div className="gmaps-nav-banner-main">
+                <span className="gmaps-nav-maneuver-icon">
+                  <CurrentManeuverIcon size={24} strokeWidth={2.5} />
+                </span>
+                <div className="gmaps-nav-banner-text">
+                  <strong>
+                    {currentStep?.instruction || `Head toward ${destination.name}`}
+                    {currentStep && currentStep.distanceMeters > 0 ? ` · ${formatDistance(currentStep.distanceMeters)}` : ""}
+                  </strong>
+                  {nextStep && (
+                    <small>Then: {nextStep.instruction}</small>
+                  )}
+                </div>
+                {navSteps.length > 1 && (
+                  <div className="gmaps-nav-step-controls">
+                    <button
+                      type="button"
+                      aria-label="Previous navigation step"
+                      disabled={safeStepIdx <= 0}
+                      onClick={() => setActiveStepIndex((i) => Math.max(0, i - 1))}
+                    >
+                      <ChevronLeft size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next navigation step"
+                      disabled={safeStepIdx >= navSteps.length - 1}
+                      onClick={() => setActiveStepIndex((i) => Math.min(navSteps.length - 1, i + 1))}
+                    >
+                      <ChevronRight size={16} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Google-Maps Place Preview Card (Floating Bottom-Left) */}
+          {!liveNavActive && destination && !previewDismissed && (
+            <article className="gmaps-place-card" aria-label="Selected place details">
+              <div className="gmaps-place-photo-wrap">
+                <img
+                  src={placePhotoUrl || getFallbackTravelPhoto(destination, activePlan?.destination)}
+                  alt={destination.name}
+                  className={`gmaps-place-photo ${placePhotoLoading ? "loading" : ""}`}
+                  onError={(event) => {
+                    const fallback = getFallbackTravelPhoto(destination, activePlan?.destination);
+                    if (event.currentTarget.getAttribute("src") !== fallback) {
+                      event.currentTarget.setAttribute("src", fallback);
+                    }
+                  }}
+                />
+                <span className={`gmaps-place-badge type-${destination.type || "custom"}`}>
+                  {getPlaceCategoryLabel(destination.type)}
+                </span>
+                <button
+                  type="button"
+                  className="gmaps-place-close"
+                  aria-label="Close place preview"
+                  onClick={() => setPreviewDismissed(true)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="gmaps-place-body">
+                <h3 title={destination.name}>{destination.name}</h3>
+                <p className="gmaps-place-address" title={destination.address || activePlan?.destination || "Pakistan"}>
+                  <MapPin size={12} />
+                  <span>{destination.address || `${activePlan?.destination || "Pakistan"}`}</span>
+                </p>
+                <div className="gmaps-place-meta">
+                  {routeLoading ? (
+                    <span className="gmaps-place-eta">Calculating shortest route…</span>
+                  ) : route ? (
+                    <span className="gmaps-place-eta">
+                      <strong>{formatDuration(route.timeSeconds)}</strong> ({formatDistance(route.distanceMeters)}) · {travelModeLabel}
+                    </span>
+                  ) : straightLineMeters !== null ? (
+                    <span className="gmaps-place-eta">
+                      <strong>{formatDistance(straightLineMeters)}</strong> straight-line · {travelModeLabel}
+                    </span>
+                  ) : (
+                    <span className="gmaps-place-eta">Set starting point to calculate ETA</span>
+                  )}
+                </div>
+                <div className="gmaps-place-actions">
+                  <button type="button" className="gmaps-btn-directions" onClick={handleCardDirections}>
+                    <CornerUpRight size={15} />
+                    <span>Directions</span>
+                  </button>
+                  <button type="button" className="gmaps-btn-start" onClick={startLiveNavigation}>
+                    <Play size={14} fill="currentColor" />
+                    <span>Start Live Navigation</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          )}
+
+          {/* Active Navigation Bottom Live ETA Bar */}
+          {liveNavActive && destination && (
+            <div className="gmaps-nav-eta-bar" role="region" aria-label="Live navigation status">
+              <div className="gmaps-eta-stats">
+                <div className="gmaps-eta-primary">
+                  <strong>{route ? formatDuration(route.timeSeconds) : "Live"}</strong>
+                  <span>{travelModeLabel}</span>
+                </div>
+                <div className="gmaps-eta-divider" />
+                <div className="gmaps-eta-secondary">
+                  <span>
+                    {route
+                      ? formatDistance(route.distanceMeters)
+                      : straightLineMeters !== null
+                        ? formatDistance(straightLineMeters)
+                        : "—"}
+                  </span>
+                  <small>{etaText ? `Arrive ${etaText}` : destination.name}</small>
+                </div>
+              </div>
+              <button type="button" className="gmaps-stop-btn" onClick={stopLiveNavigation}>
+                <Square size={13} fill="currentColor" />
+                <span>Stop / Exit</span>
+              </button>
+            </div>
+          )}
+
+          {/* Bottom-right Map / Terrain Layer Toggle Pill */}
+          <div className="gmaps-layer-toggle" role="group" aria-label="Map layer style">
+            <Layers size={13} />
+            <button
+              type="button"
+              className={mapLayer === "map" ? "active" : ""}
+              onClick={() => setMapLayer("map")}
+            >
+              Map
+            </button>
+            <button
+              type="button"
+              className={mapLayer === "terrain" ? "active" : ""}
+              onClick={() => setMapLayer("terrain")}
+            >
+              Terrain
+            </button>
           </div>
+
+          {!liveNavActive && !destination && (
+            <div className="live-map-hint-pill">
+              Click anywhere on the map or search a place in Pakistan
+            </div>
+          )}
         </div>
       </section>
     </div>

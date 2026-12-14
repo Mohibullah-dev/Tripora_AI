@@ -159,200 +159,8 @@ function Brand({ compact = false }) {
   </div>;
 }
 
-function NetworkBackground({ theme = "dark" }) {
-  const canvasRef = useRef(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    const context = canvas?.getContext("2d");
-    if (!canvas || !context) return undefined;
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const isLight = theme === "light";
-    const palette = isLight
-      ? [
-        [9, 9, 11],
-        [82, 82, 91],
-        [100, 116, 139],
-        [37, 99, 235],
-      ]
-      : [
-        [255, 255, 255],
-        [212, 212, 216],
-        [163, 163, 163],
-        [113, 113, 122],
-      ];
-    const lineDistance = 140;
-    const triangleDistance = 125;
-    const pointerDistance = 170;
-    let width = 0;
-    let height = 0;
-    let frame = 0;
-    let pointer = { x: -1000, y: -1000 };
-    let particles = [];
-
-    function resize() {
-      window.cancelAnimationFrame(frame);
-      const ratio = Math.min(window.devicePixelRatio || 1, 2);
-      width = canvas.clientWidth;
-      height = canvas.clientHeight;
-      canvas.width = Math.round(width * ratio);
-      canvas.height = Math.round(height * ratio);
-      context.setTransform(ratio, 0, 0, ratio, 0, 0);
-      if (!width || !height) return;
-      const count = Math.min(110, Math.max(85, Math.round((width * height) / 12000)));
-      particles = Array.from({ length: count }, () => ({
-        x: Math.random() * width,
-        y: Math.random() * height,
-        vx: (Math.random() - 0.5) * 0.34,
-        vy: (Math.random() - 0.5) * 0.34,
-        radius: Math.random() * 2 + 1.5,
-        color: palette[Math.floor(Math.random() * palette.length)],
-        glow: Math.random() > 0.35,
-        attract: Math.random() > 0.72,
-      }));
-      draw();
-    }
-
-    function draw() {
-      if (!width || !height) return;
-      context.clearRect(0, 0, width, height);
-      particles.forEach((particle) => {
-        if (!reducedMotion) {
-          const dx = particle.x - pointer.x;
-          const dy = particle.y - pointer.y;
-          const distance = Math.hypot(dx, dy);
-          if (distance < pointerDistance && distance > 0) {
-            const force = (1 - distance / pointerDistance) * 0.018 * (particle.attract ? -1 : 1);
-            particle.vx += (dx / distance) * force;
-            particle.vy += (dy / distance) * force;
-          }
-          particle.vx = Math.max(-0.42, Math.min(0.42, particle.vx * 0.997));
-          particle.vy = Math.max(-0.42, Math.min(0.42, particle.vy * 0.997));
-          particle.x += particle.vx;
-          particle.y += particle.vy;
-          if (particle.x < 0) particle.x += width;
-          if (particle.x >= width) particle.x -= width;
-          if (particle.y < 0) particle.y += height;
-          if (particle.y >= height) particle.y -= height;
-        }
-      });
-
-      const maxLineDistanceSquared = lineDistance ** 2;
-      const maxTriangleDistanceSquared = triangleDistance ** 2;
-      const neighbors = Array.from({ length: particles.length }, () => []);
-      const edges = [];
-      for (let first = 0; first < particles.length; first += 1) {
-        const particle = particles[first];
-        for (let second = first + 1; second < particles.length; second += 1) {
-          const other = particles[second];
-          const dx = particle.x - other.x;
-          const dy = particle.y - other.y;
-          const distanceSquared = dx * dx + dy * dy;
-          if (distanceSquared < maxLineDistanceSquared) {
-            edges.push({ first, second, distanceSquared });
-            if (distanceSquared < maxTriangleDistanceSquared) {
-              neighbors[first].push(second);
-            }
-          }
-        }
-      }
-
-      for (let first = 0; first < particles.length; first += 1) {
-        const linked = neighbors[first];
-        for (let left = 0; left < linked.length; left += 1) {
-          const second = linked[left];
-          for (let right = left + 1; right < linked.length; right += 1) {
-            const third = linked[right];
-            const secondParticle = particles[second];
-            const thirdParticle = particles[third];
-            const dx = secondParticle.x - thirdParticle.x;
-            const dy = secondParticle.y - thirdParticle.y;
-            if (dx * dx + dy * dy >= maxTriangleDistanceSquared) continue;
-
-            const facet = (first * 31 + second * 17 + third * 13) % 19 === 0;
-            const gradient = context.createLinearGradient(
-              particles[first].x,
-              particles[first].y,
-              thirdParticle.x,
-              thirdParticle.y,
-            );
-            gradient.addColorStop(0, isLight
-              ? (facet ? "rgba(9, 9, 11, 0.08)" : "rgba(100, 116, 139, 0.04)")
-              : (facet ? "rgba(255, 255, 255, 0.09)" : "rgba(163, 163, 163, 0.03)"));
-            gradient.addColorStop(1, isLight ? "rgba(37, 99, 235, 0.06)" : "rgba(255, 255, 255, 0.04)");
-            context.beginPath();
-            context.moveTo(particles[first].x, particles[first].y);
-            context.lineTo(secondParticle.x, secondParticle.y);
-            context.lineTo(thirdParticle.x, thirdParticle.y);
-            context.closePath();
-            context.fillStyle = gradient;
-            context.fill();
-          }
-        }
-      }
-
-      edges.forEach(({ first, second, distanceSquared }) => {
-        const particle = particles[first];
-        const other = particles[second];
-        const distance = Math.sqrt(distanceSquared);
-        const opacity = (1 - distance / lineDistance) * (isLight ? 0.18 : 0.28);
-        context.beginPath();
-        context.moveTo(particle.x, particle.y);
-        context.lineTo(other.x, other.y);
-        context.strokeStyle = `rgba(${particle.color.join(",")}, ${opacity})`;
-        context.lineWidth = 0.7;
-        context.stroke();
-      });
-
-      particles.forEach((particle) => {
-        const dx = particle.x - pointer.x;
-        const dy = particle.y - pointer.y;
-        const distance = Math.hypot(dx, dy);
-        if (distance < pointerDistance) {
-          context.beginPath();
-          context.moveTo(particle.x, particle.y);
-          context.lineTo(pointer.x, pointer.y);
-          context.strokeStyle = `rgba(${particle.color.join(",")}, ${(1 - distance / pointerDistance) * (isLight ? 0.25 : 0.42)})`;
-          context.lineWidth = 0.7;
-          context.stroke();
-        }
-        context.beginPath();
-        context.arc(particle.x, particle.y, particle.radius, 0, Math.PI * 2);
-        context.fillStyle = `rgb(${particle.color.join(",")})`;
-        context.shadowBlur = particle.glow ? 11 : 4;
-        context.shadowColor = `rgb(${particle.color.join(",")})`;
-        context.fill();
-        context.shadowBlur = 0;
-      });
-      if (!reducedMotion) frame = window.requestAnimationFrame(draw);
-    }
-
-    function movePointer(event) {
-      const bounds = canvas.getBoundingClientRect();
-      pointer = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
-      if (reducedMotion) draw();
-    }
-
-    function clearPointer(event) {
-      if (event?.type === "mouseout" && event.relatedTarget) return;
-      pointer = { x: -1000, y: -1000 };
-    }
-
-    resize();
-    window.addEventListener("resize", resize);
-    window.addEventListener("pointermove", movePointer);
-    window.addEventListener("blur", clearPointer);
-    window.addEventListener("mouseout", clearPointer);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      window.removeEventListener("resize", resize);
-      window.removeEventListener("pointermove", movePointer);
-      window.removeEventListener("blur", clearPointer);
-      window.removeEventListener("mouseout", clearPointer);
-    };
-  }, [theme]);
-
-  return <canvas className="network-canvas" ref={canvasRef} aria-hidden="true" />;
+function NetworkBackground() {
+  return <div className="network-grid" aria-hidden="true" />;
 }
 
 function AuthScreen({ onAuth }) {
@@ -2198,7 +2006,7 @@ function App() {
   if (!auth) return <AuthScreen onAuth={signIn} />;
 
   return <main className="workspace">
-    <NetworkBackground theme={theme} />
+    <NetworkBackground />
     <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
       <div className="sidebar-brand"><Brand compact /><button className="mobile-close" onClick={() => setSidebarOpen(false)}><X size={18} /></button></div>
       <button className="new-plan-button" onClick={() => { setMessages([]); setSelectedTrip(null); setDeskCountry(""); setError(""); setSidebarOpen(false); }}><Plus size={17} /> New trip</button>
@@ -2345,7 +2153,7 @@ function App() {
           <textarea
             ref={promptInput}
             rows="1"
-            className="flex-1 min-w-0 w-full bg-transparent border-0 outline-none resize-none p-0 m-0 text-[15px] leading-[1.6] text-[#09090B] dark:text-white placeholder:text-[#52525B] dark:placeholder:text-[#A3A3A3]"
+            className="flex-1 min-w-0 w-full bg-transparent border-0 outline-none resize-none p-0 m-0 text-[15px] leading-[1.6] text-[#09090B] dark:text-[#F8FAFC] placeholder:text-[#64748B] dark:placeholder:text-[#94A3B8]"
             value={prompt}
             onChange={(event) => {
               const val = event.target.value;
@@ -2377,7 +2185,7 @@ function App() {
               className={`voice-mic-btn ${
                 voiceState === "listening"
                   ? "voice-mic-btn-active"
-                  : "text-[#52525B] hover:text-[#09090B] hover:bg-[#F1F5F9] dark:text-[#A3A3A3] dark:hover:text-white dark:hover:bg-[#141417]"
+                  : "text-[#475569] hover:text-[#09090B] hover:bg-[#F1F5F9] dark:text-[#94A3B8] dark:hover:text-white dark:hover:bg-[#141417]"
               }`}
             >
               {voiceState === "listening" ? <Square size={14} fill="currentColor" /> : <Mic size={18} />}
