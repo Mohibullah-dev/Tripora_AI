@@ -42,6 +42,8 @@ def migrate_booking_schema(bind=engine) -> None:
             "transaction_id": "VARCHAR(128)",
             "payment_method": "VARCHAR(80)",
             "paid_at": "TIMESTAMP WITH TIME ZONE",
+            "email_delivery_status": "VARCHAR(20) DEFAULT 'pending'",
+            "email_delivery_error": "TEXT",
         },
         "hotel_bookings": {
             "user_id": "INTEGER",
@@ -65,6 +67,8 @@ def migrate_booking_schema(bind=engine) -> None:
             "status": "VARCHAR(40)",
             "paid_at": "TIMESTAMP WITH TIME ZONE",
             "created_at": "TIMESTAMP WITH TIME ZONE",
+            "email_delivery_status": "VARCHAR(20) DEFAULT 'pending'",
+            "email_delivery_error": "TEXT",
         },
     }
     with bind.begin() as connection:

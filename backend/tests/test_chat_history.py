@@ -244,7 +244,7 @@ class ChatHistoryTests(unittest.TestCase):
         self.assertEqual(listed.json()["hotel_bookings"], [])
         self.assertEqual(
             self.client.get("/api/bookings", headers=other_headers).json(),
-            {"bus_bookings": [], "hotel_bookings": []},
+            {"bus_bookings": [], "hotel_bookings": [], "transport_bookings": []},
         )
 
         forbidden = self.client.delete(f"/api/bookings/{booking['id']}", headers=other_headers)
@@ -254,7 +254,42 @@ class ChatHistoryTests(unittest.TestCase):
         self.assertEqual(removed.json(), {"status": "cancelled", "id": booking["id"]})
         self.assertEqual(
             self.client.get("/api/bookings", headers=owner_headers).json(),
-            {"bus_bookings": [], "hotel_bookings": []},
+            {"bus_bookings": [], "hotel_bookings": [], "transport_bookings": []},
+        )
+
+    @patch("main._send_booking_email", return_value=(True, None))
+    def test_train_voucher_is_saved_scoped_and_emailed(self, send_email):
+        signup = self.client.post(
+            "/api/auth/signup",
+            json={"username": "TrainVoucher", "email": "train-voucher@example.test", "password": "StrongTest123"},
+        )
+        owner_headers = {"Authorization": f"Bearer {signup.json()['access_token']}"}
+        created = self.client.post(
+            "/api/bookings/transport",
+            headers=owner_headers,
+            json={
+                "mode": "train",
+                "operator": "Pakistan Railways",
+                "route": "Lahore → Karachi",
+                "travel_date": "2030-01-15",
+                "travelers": 2,
+                "total_fare_pkr": 18000,
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        voucher = created.json()
+        self.assertRegex(voucher["booking_reference"], r"^TRP-[A-F0-9]{6}$")
+        self.assertEqual(voucher["email_delivery_status"], "sent")
+        self.assertFalse(voucher["operator_confirmed"])
+        send_email.assert_called_once()
+
+        listed = self.client.get("/api/bookings", headers=owner_headers)
+        self.assertEqual(listed.json()["transport_bookings"][0]["id"], voucher["id"])
+        self.assertEqual(listed.json()["bus_bookings"], [])
+        self.assertEqual(listed.json()["hotel_bookings"], [])
+        self.assertEqual(
+            self.client.delete(f"/api/bookings/transport/{voucher['id']}", headers=owner_headers).status_code,
+            200,
         )
 
     def test_hotel_booking_and_safepay_payment_flow(self):

@@ -1,9 +1,11 @@
 fastapi>=0.115,<1
 uvicorn[standard]>=0.30,<1
-langgraph>=0.2,<1
-langchain>=0.3,<1
-langchain-groq>=0.2,<1
-langchain-google-genai>=2,<3
+langgraph>=1.0,<2
+langchain>=1.0,<2
+langchain-mcp-adapters>=0.3.0,<0.4
+mcp>=1.9.2,<2
+langchain-groq>=1.0,<2
+langchain-google-genai>=4.0,<5
 SQLAlchemy>=2,<3
 psycopg[binary]>=3.2,<4
 psycopg2-binary>=2.9,<3
@@ -11,6 +13,10 @@ PyJWT>=2.8,<3
 bcrypt>=4.2,<6
 qdrant-client>=1.12,<2
 requests>=2.32,<3
+ddgs>=9
 python-multipart>=0.0.12
 python-dotenv>=1,<2
 Pillow>=10,<12
+
+langchain-mcp-adapters
+mcp

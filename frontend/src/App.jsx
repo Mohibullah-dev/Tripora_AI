@@ -286,17 +286,98 @@ function PhotoGallery({ images }) {
   </>;
 }
 
-function TravelModeSelector({ onChoose, disabled }) {
+function TravelModeSelector({ onChoose, disabled, selectedMode }) {
   return <section className="result-section transport-choice">
     <div className="section-heading"><span className="section-symbol"><Plane size={16} /></span><div><h3>How would you like to travel?</h3><span>Choose a mode to check route-specific transport details.</span></div></div>
     <div className="transport-options">
       {transportOptions.map((option) => {
         const Icon = option.icon;
-        return <button key={option.id} className="transport-option" disabled={disabled} onClick={() => onChoose(option.id)}>
+        return <button
+          key={option.id}
+          type="button"
+          className="transport-option"
+          aria-pressed={selectedMode === option.id}
+          disabled={disabled}
+          onClick={() => onChoose(option.id)}
+        >
           <Icon size={17} /><b>{option.label}</b>{option.sublabel && <small>{option.sublabel}</small>}
         </button>;
       })}
     </div>
+  </section>;
+}
+
+function ModeSpecificTransportCard({ mode, plan, option }) {
+  const isRoad = mode === "own_car" || mode === "rental_car";
+  const title = {
+    train: "Pakistan Railways options",
+    airplane: "Domestic flight options",
+    own_car: "Own-car road route",
+    rental_car: "Rental-car road route",
+  }[mode];
+  const Icon = mode === "train" ? Train : mode === "airplane" ? Plane : Car;
+  const distance = option?.distance_km ?? plan.route_distance_km;
+  const duration = option?.duration_hours ?? plan.route_duration_hours;
+  const route = option?.route || plan.route_summary || `${plan.origin || "Origin"} → ${plan.destination || "Destination"}`;
+  const fareMin = option?.estimated_cost_min ?? option?.estimated_cost_pkr;
+  const fareMax = option?.estimated_cost_max;
+  const carCost = mode === "rental_car"
+    ? plan.trip_cost_breakdown?.transport_options_pkr?.rental_car
+    : plan.trip_cost_breakdown?.transport_options_pkr?.own_car;
+  const displayedRoadCost = isRoad ? (carCost ?? option?.estimated_cost_pkr) : null;
+  const roadSources = (plan.research || []).filter((source) =>
+    /\b(road|highway|motorway|landslide|closure|snow|rain|weather|advisory|traffic)\b/i
+      .test(`${source.title || ""} ${source.content || ""}`),
+  ).slice(0, 3);
+
+  return <section className="result-section mode-transport-result">
+    <div className="section-heading">
+      <span className="section-symbol"><Icon size={16} /></span>
+      <div><h3>{title}</h3><span>{plan.origin || "Pakistan"} → {plan.destination || "Pakistan"}</span></div>
+    </div>
+    {isRoad ? <>
+      <div className="transport-comparison">
+        <article className="transport-comparison-row transport-breakdown-row">
+          <b>Geoapify driving route</b>
+          <span>{distance != null ? `${Number(distance).toLocaleString()} km` : "Distance unavailable"}
+            {duration != null ? ` · approximately ${Number(duration).toLocaleString()} driving hours` : ""}
+          </span>
+          <small>{route}</small>
+          {plan.route_highways?.length > 0 && <small>Highways: {plan.route_highways.join(", ")}</small>}
+          <small>{mode === "rental_car" ? "Estimated rental and fuel" : "Estimated fuel"}: {displayedRoadCost != null ? `PKR ${Number(displayedRoadCost).toLocaleString()}` : "Unavailable"}</small>
+          {option?.estimate_note && <small>{option.estimate_note}</small>}
+        </article>
+      </div>
+      {roadSources.length > 0 && <div className="road-advisory-sources">
+        <b>Road and seasonal advisory sources</b>
+        {roadSources.map((source) => <a key={source.url} href={source.url} target="_blank" rel="noreferrer">
+          {source.title || source.url} <ArrowUpRight size={12} />
+        </a>)}
+      </div>}
+    </> : <>
+      {option?.operator && <p className="transport-mode-operator">{option.operator}{option.travel_class ? ` · ${option.travel_class}` : ""}</p>}
+      <div className="transport-comparison">
+        <article className="transport-comparison-row transport-breakdown-row">
+          <b>{route}</b>
+          <span>
+            {fareMin != null
+              ? `PKR ${Number(fareMin).toLocaleString()}${fareMax != null ? `–${Number(fareMax).toLocaleString()}` : ""}`
+              : "No live fare was verified"}
+          </span>
+          {option?.departure_times && <small>Departure: {option.departure_times}</small>}
+          {option?.duration && <small>Duration: {option.duration}</small>}
+          {option?.summary && <small>{option.summary}</small>}
+          {option?.tariff_source && <TariffBadge tariffSource={option.tariff_source} variant={mode} />}
+          {option?.source_url && <a href={option.source_url} target="_blank" rel="noreferrer">Live source <ArrowUpRight size={12} /></a>}
+        </article>
+      </div>
+      {option?.official_booking_url && <div className="bus-card-actions">
+        <a className="bus-online-button" href={option.official_booking_url} target="_blank" rel="noreferrer">
+          {option.booking_button_label || (option.operator ? `Book on ${option.operator}` : "View booking options")}
+          <ArrowUpRight size={14} />
+        </a>
+      </div>}
+    </>}
   </section>;
 }
 
@@ -643,7 +724,7 @@ function TripCostCalculatorCard({ breakdown, destination, selectedHotel }) {
         {items.map((item) => {
           const share = totalPkr > 0 ? Math.min(100, Math.max(4, Math.round((item.amount / totalPkr) * 100))) : 0;
           return (
-            <div className="cost-breakdown-row" key={item.id}>
+            <div className={`cost-breakdown-row ${item.id === "transport" ? "transport-cost-breakdown-row" : ""}`} key={item.id}>
               <div className="cost-row-top">
                 <div className="cost-row-copy">
                   <b>{item.label}</b>
@@ -725,7 +806,7 @@ function BusOptionCard({ option, travelers, onReserve }) {
     {option.source_url && <a className="bus-source-link" href={option.source_url} target="_blank" rel="noreferrer">Fare &amp; schedule source <ArrowUpRight size={13} /></a>}
     <div className="bus-card-actions">
       <button className="bus-reserve-button" onClick={() => { setConfirming((current) => !current); setError(""); }} disabled={option.fare_per_seat_pkr == null || Boolean(reservation)}>
-        {reservation ? "Checkout started" : "Reserve & Pay via Safepay"}
+        {reservation ? reservation.checkout_error ? "Reservation saved" : "Checkout started" : "Reserve & Pay via Safepay"}
       </button>
       <a className="bus-online-button" href={primaryBookingUrl} target="_blank" rel="noreferrer">{primaryBookingLabel} <ArrowUpRight size={14} /></a>
     </div>
@@ -737,7 +818,7 @@ function BusOptionCard({ option, travelers, onReserve }) {
       <label>Seats<input type="number" min="1" max="30" value={seats} onChange={(event) => setSeats(event.target.value)} required /></label>
       <button type="submit" disabled={saving}>{saving ? "Saving reservation…" : "Confirm reservation"}</button>
     </form>}
-    {reservation && <div className="bus-ticket-receipt"><b>Reservation saved · {reservation.booking_reference}</b><span>{reservation.status} · {reservation.seats} seat(s) · PKR {Number(reservation.total_fare_pkr).toLocaleString()}</span></div>}
+    {reservation && <div className="bus-ticket-receipt"><b>Tripora voucher saved · {reservation.booking_reference}</b><span>{reservation.status} · {reservation.seats} seat(s) · PKR {Number(reservation.total_fare_pkr).toLocaleString()}</span><span>{reservation.email_delivery_status === "sent" ? "Voucher emailed." : `Email not delivered: ${reservation.email_delivery_error || "SMTP is unavailable."}`}</span><span>Internal Tripora record only; the operator has not confirmed a seat.</span>{reservation.checkout_error && <span>Checkout did not start: {reservation.checkout_error}. Retry from My booked trips.</span>}</div>}
     {error && <div className="inline-error" role="alert">{error}</div>}
   </article>;
 }
@@ -1101,26 +1182,72 @@ function Itinerary({ plan, onSelectHotel, onShowPhotos, onChooseTransport, onRes
   const [hotelError, setHotelError] = useState("");
   const intentType = plan.intent_type || "full_trip";
   const isValidQuery = plan.is_valid_travel_query !== false;
+  const inferredTransportMode = transportOptions.some((mode) => mode.id === plan.transport_mode)
+    ? plan.transport_mode
+    : intentType === "bus" ? "bus" : null;
+  const [selectedTransportMode, setSelectedTransportMode] = useState(inferredTransportMode);
+  useEffect(() => setSelectedTransportMode(inferredTransportMode), [inferredTransportMode]);
   const isAdvisory = isValidQuery && intentType === "advisory";
   const fullPlan = isValidQuery && intentType === "full_trip";
   const isWeatherOnly = isValidQuery && (intentType === "weather" || intentType === "weather_only");
   const hotelView = isValidQuery && (fullPlan || intentType === "hotel");
   const weatherView = isValidQuery && (fullPlan || isWeatherOnly);
-  const busView = isValidQuery && (intentType === "bus" || (fullPlan && plan.bus_options?.length > 0) || (intentType === "transport" && plan.bus_options?.length > 0));
+  const showTransportSelector = isValidQuery && (fullPlan || intentType === "bus" || intentType === "transport");
+  const busView = isValidQuery && (
+    intentType === "bus"
+    || selectedTransportMode === "bus"
+    || (fullPlan && plan.bus_options?.length > 0)
+    || (intentType === "transport" && plan.bus_options?.length > 0)
+  );
   const transportView = isValidQuery && (fullPlan || intentType === "transport");
   const currencyView = isValidQuery && ((fullPlan && plan.currency_requested) || intentType === "currency");
   const photosView = isValidQuery && intentType === "photos";
-  const researchView = isValidQuery && plan.research?.length > 0 && (fullPlan || isAdvisory);
+  const researchView = isValidQuery && plan.research?.length > 0 && (fullPlan || isAdvisory || transportView);
   const budget = plan.budget || {};
+  const selectedTransportOption = selectedTransportMode
+    ? plan.transport_options?.find((option) => (
+      option.mode === selectedTransportMode
+      || (["own_car", "rental_car"].includes(selectedTransportMode) && option.mode === "road")
+    )) || (plan.transport_estimate?.mode === selectedTransportMode ? plan.transport_estimate : null)
+    : null;
+  const pakbusSections = [
+    ["Supported cities", plan.pakbus_transport?.cities],
+    ["Routes", plan.pakbus_transport?.routes],
+    ["Stops", plan.pakbus_transport?.stops],
+    ["Departures", plan.pakbus_transport?.departures],
+    ["Service notices", plan.pakbus_transport?.notices],
+  ].filter(([, items]) => Array.isArray(items) && items.length > 0);
+
+  function chooseTransportMode(mode) {
+    setSelectedTransportMode(mode);
+    onChooseTransport(mode);
+  }
+
+  function describePakBusItem(item) {
+    if (typeof item === "string") return item;
+    if (!item || typeof item !== "object") return String(item);
+    const title = item.name || item.route_name || item.route || item.city || item.stop_name || item.place_name;
+    const departure = item.departure_time || item.departureTime || item.departure;
+    const minutes = item.minutes_until_departure ?? item.minutesUntilDeparture;
+    const fare = item.fare_pkr ?? item.fare ?? item.price_pkr;
+    return [
+      title,
+      departure && `Departs ${departure}`,
+      minutes != null && `${minutes} min`,
+      fare != null && `PKR ${Number(fare).toLocaleString()}`,
+      item.description || item.status,
+    ].filter(Boolean).join(" · ") || JSON.stringify(item);
+  }
 
   const hasCards = Boolean(
     plan.warning
+    || showTransportSelector
     || (weatherView && plan.weather)
     || (fullPlan && plan.itinerary_days?.length > 0)
     || Boolean(isValidQuery && plan.trip_cost_breakdown)
     || currencyView
     || hotelView
-    || (fullPlan && !plan.transport_mode && plan.needs_transport_mode)
+    || Boolean(plan.pakbus_transport)
     || (transportView && (plan.transport_note || plan.transport_estimate))
     || busView
     || (transportView && plan.flight_quotes?.length > 0)
@@ -1144,13 +1271,34 @@ function Itinerary({ plan, onSelectHotel, onShowPhotos, onChooseTransport, onRes
 
   return <div className="plan-results">
     {plan.warning && <div className="warning-card"><span>!</span><p>{plan.warning}</p></div>}
+    {showTransportSelector && <TravelModeSelector
+      onChoose={chooseTransportMode}
+      selectedMode={selectedTransportMode}
+    />}
+    {selectedTransportMode && selectedTransportMode !== "bus" && selectedTransportMode !== "airplane" && selectedTransportMode !== "train"
+      ? <ModeSpecificTransportCard mode={selectedTransportMode} plan={plan} option={selectedTransportOption} />
+      : null}
+    {selectedTransportMode === "train" && <ModeSpecificTransportCard
+      mode="train"
+      plan={plan}
+      option={selectedTransportOption}
+    />}
+    {selectedTransportMode === "airplane" && plan.flight_quotes?.length === 0 && <ModeSpecificTransportCard
+      mode="airplane"
+      plan={plan}
+      option={selectedTransportOption}
+    />}
     {weatherView && plan.weather && <WeatherCard weather={plan.weather} destination={plan.destination} />}
     {fullPlan && plan.itinerary_days?.length > 0 && <section className="result-section">
-      <div className="section-heading"><span className="section-symbol"><CalendarDays size={16} /></span><div><h3>Your itinerary</h3><span>{plan.days} days · {plan.travelers} travelers</span></div></div>
+      <div className="section-heading"><span className="section-symbol"><CalendarDays size={16} /></span><div><h3>Your itinerary</h3><span>{plan.days} days · {plan.travelers} travelers · {plan.traveler_group || "traveler group"}{plan.travel_date ? ` · ${plan.travel_date}` : ""}{plan.season ? ` · ${plan.season}` : ""}</span></div></div>
       <div className="day-list">{plan.itinerary_days.map((day) => <article className="day-card" key={day.day}>
         <div className="day-count">DAY <b>{String(day.day).padStart(2, "0")}</b></div>
         <div className="day-content"><h4>{day.title}</h4>{day.activities?.length ? day.activities.map((activity) => <div className="activity-row" key={activity.name}><MapPin size={14} /><span><b>{activity.name}</b>{activity.address && <small>{activity.address}</small>}</span><button type="button" className="activity-nav-btn" title={`Navigate to ${activity.name}`} onClick={() => onNavigate({ name: activity.name, address: activity.address || plan.destination, lat: activity.lat, lng: activity.lng, type: "attraction" })}><Navigation size={12} /> Navigate</button></div>) : <p className="muted-copy">{day.note}</p>}</div>
       </article>)}</div>
+    </section>}
+    {fullPlan && plan.local_tips?.length > 0 && <section className="result-section local-tips-card">
+      <div className="section-heading"><span className="section-symbol"><Compass size={16} /></span><div><h3>Local tips &amp; safety</h3><span className="local-tips-subtitle">Practical guidance for {plan.destination}</span></div></div>
+      <ul className="local-tips-list">{plan.local_tips.map((tip, index) => <li key={`${index}-${tip}`}>{tip}</li>)}</ul>
     </section>}
     {currencyView && <section className="result-section">
       <div className="section-heading"><span className="section-symbol"><Wallet size={16} /></span><div><h3>Currency conversion</h3><span>Latest available PKR-based exchange rates</span></div></div>
@@ -1178,10 +1326,43 @@ function Itinerary({ plan, onSelectHotel, onShowPhotos, onChooseTransport, onRes
       {hotelError && <div className="inline-error">{hotelError}</div>}
       {budget.hotel_estimate_pkr != null && <p className="source-note">Selected stay estimate: PKR {Number(budget.hotel_estimate_pkr).toLocaleString()} for {budget.hotel_estimate_nights} nights.</p>}
     </section>}
-    {fullPlan && !plan.transport_mode && plan.needs_transport_mode && <TravelModeSelector onChoose={onChooseTransport} disabled={false} />}
+    {isValidQuery && plan.pakbus_transport && <section className="result-section pakbus-result">
+      <div className="section-heading">
+        <span className="section-symbol"><Bus size={16} /></span>
+        <div>
+          <h3>{plan.pakbus_transport.title || "PakBus local transport"}</h3>
+          <span>{plan.pakbus_transport.city ? `${plan.pakbus_transport.city} · Local buses and metro` : "PakBus local public transport information"}</span>
+        </div>
+      </div>
+      <div className={`pakbus-answer dark:bg-zinc-900/90 dark:text-zinc-100 dark:border-zinc-800 ${plan.pakbus_transport.available === false ? "pakbus-unavailable" : ""}`}>
+        {plan.pakbus_transport.answer}
+      </div>
+      {pakbusSections.map(([title, items]) => <div className="pakbus-data-group" key={title}>
+        <b>{title}</b>
+        <ul>{items.map((item, index) => <li key={`${title}-${index}`}>{describePakBusItem(item)}</li>)}</ul>
+      </div>)}
+      <p className="source-note">PakBus provides local public transport information only. It does not book intercity bus seats, process ticket payments, or issue e-tickets.</p>
+      {plan.pakbus_transport.source_url && <a className="hotel-source" href={plan.pakbus_transport.source_url} target="_blank" rel="noreferrer">Open PakBus <ArrowUpRight size={13} /></a>}
+    </section>}
     {transportView && (plan.transport_note || plan.transport_estimate) && <section className="result-section transport-result">
       <div className="section-heading"><span className="section-symbol"><Plane size={16} /></span><div><h3>{plan.transport_mode ? plan.transport_mode.replace("_", " ") : "Transport options"}</h3><span>Source-backed fares and route details</span></div></div>
       <p>{plan.transport_note || plan.transport_estimate?.summary}</p>
+      {plan.transport_options?.length > 0 && <div className="transport-comparison" aria-label="Domestic transport comparison">
+        {plan.transport_options.map((option) => {
+          const fares = option.options?.filter((item) => item.fare_per_seat_pkr != null) || [];
+          const fare = option.estimated_cost_pkr ?? option.estimated_cost_min ?? fares[0]?.fare_per_seat_pkr;
+          return           <article className="transport-comparison-row transport-breakdown-row" key={option.mode}>
+            <b>{option.label || option.mode}</b>
+            <span>
+              {option.distance_km ? `~${Number(option.distance_km).toLocaleString()} km` : ""}
+              {fare != null ? `${option.distance_km ? " · " : ""}PKR ${Number(fare).toLocaleString()}${option.mode === "bus" ? " / seat" : ""}` : "No fare was confirmed by the connected source"}
+              {fares.length > 1 ? ` · ${fares.length} operator quotes` : ""}
+            </span>
+            {option.estimate_note && <small>{option.estimate_note}</small>}
+            {option.source_url && <a href={option.source_url} target="_blank" rel="noreferrer">Source</a>}
+          </article>;
+        })}
+      </div>}
       {plan.transport_estimate?.estimated_cost_min != null && <p className="transport-cost">
         Estimated fare: {plan.transport_estimate.currency || ""} {Number(plan.transport_estimate.estimated_cost_min).toLocaleString()}
         {plan.transport_estimate.estimated_cost_max != null && `–${Number(plan.transport_estimate.estimated_cost_max).toLocaleString()}`}
@@ -1221,13 +1402,18 @@ function Itinerary({ plan, onSelectHotel, onShowPhotos, onChooseTransport, onRes
         />)}</div>
         : <div className="empty-data">{plan.bus_message || "No verified bus options were returned for this route."}</div>}
     </section>}
-    {transportView && plan.flight_quotes?.length > 0 && <section className="result-section">
-      <div className="section-heading"><span className="section-symbol"><Plane size={16} /></span><div><h3>Live flight offers</h3><span>Current Duffel offers · verify before booking</span></div></div>
+    {selectedTransportMode === "airplane" && plan.flight_quotes?.length > 0 && <section className="result-section">
+      <div className="section-heading"><span className="section-symbol"><Plane size={16} /></span><div><h3>Domestic flight options</h3><span>Current Duffel offers · verify before booking</span></div></div>
       <div className="hotel-list">{plan.flight_quotes.map((offer, index) => <div className="hotel-card" key={`${offer.airline}-${index}`}>
         <div className="hotel-avatar"><Plane size={16} /></div>
         <div className="hotel-info">
           <b>{offer.airline || "Airline offer"}</b>
-          <small>Live offer · {offer.expires_at ? `expires ${new Date(offer.expires_at).toLocaleString()}` : "availability may change"}</small>
+          <small>{offer.route || `${plan.origin || "Origin"} → ${plan.destination || "Destination"}`}
+            {offer.departure_time ? ` · Departs ${new Date(offer.departure_time).toLocaleString()}` : ""}
+            {offer.arrival_time ? ` · Arrives ${new Date(offer.arrival_time).toLocaleString()}` : ""}
+            {offer.duration ? ` · ${offer.duration}` : ""}
+            {offer.expires_at ? ` · Expires ${new Date(offer.expires_at).toLocaleString()}` : " · Availability may change"}
+          </small>
         </div>
         <div className="hotel-actions">
           <strong className="flight-price">{offer.currency} {offer.total_amount}</strong>
@@ -1264,11 +1450,11 @@ function BookingReceiptModal({ receipt, passengerName, onClose }) {
   return <div className="modal-backdrop receipt-backdrop" onClick={onClose}>
     <section className="receipt-modal" role="dialog" aria-modal="true" aria-labelledby="receipt-title" onClick={(event) => event.stopPropagation()}>
       <header className="receipt-header">
-        <div><Brand compact /><span>OFFICIAL {isBus ? "E-TICKET" : "HOTEL INVOICE"}</span></div>
+        <div><Brand compact /><span>TRIPORA INTERNAL {isBus ? "RECEIPT" : "INVOICE"}</span></div>
         <button className="receipt-close no-print" aria-label="Close receipt" onClick={onClose}><X size={19} /></button>
       </header>
-      <div className="receipt-confirmed"><span className="paid-badge">CONFIRMED &amp; PAID</span><span>{reference}</span></div>
-      <h2 id="receipt-title">{isBus ? "Pakistan Bus E-Ticket" : "Hotel Stay Invoice"}</h2>
+      <div className="receipt-confirmed"><span className="paid-badge">PAYMENT RECEIVED · INTERNAL RECORD</span><span>{reference}</span></div>
+      <h2 id="receipt-title">{isBus ? "Tripora Bus Payment Receipt" : "Tripora Hotel Payment Receipt"}</h2>
       <div className="receipt-meta">
         <span><b>Safepay tracker</b>{booking.safepay_tracker || "—"}</span>
         <span><b>Transaction ID</b>{booking.transaction_id || "—"}</span>
@@ -1299,7 +1485,7 @@ function BookingReceiptModal({ receipt, passengerName, onClose }) {
           <span><b>Total PKR paid</b>PKR {Number(booking.total_amount_pkr).toLocaleString()}</span>
         </>}
       </div>
-      <p className="receipt-disclaimer">Seat and room labels are provisional Tripora assignments, not confirmation of supplier inventory. Please confirm your booking details with the operator or hotel before travel.</p>
+      <p className="receipt-disclaimer">This is an internal Tripora payment record, not an operator- or hotel-confirmed reservation or ticket. Seat and room labels are provisional Tripora assignments; confirm availability and booking directly with the supplier before travel.</p>
       <footer className="receipt-actions no-print">
         <button className="receipt-print" onClick={() => window.print()}>Print / Save PDF</button>
         <button className="receipt-dismiss" onClick={onClose}>Close</button>
@@ -1329,6 +1515,7 @@ function App() {
   const [trips, setTrips] = useState([]);
   const [busBookings, setBusBookings] = useState([]);
   const [hotelBookings, setHotelBookings] = useState([]);
+  const [transportBookings, setTransportBookings] = useState([]);
   const [selectedTrip, setSelectedTrip] = useState(null);
   const [deskCountry, setDeskCountry] = useState("");
   const [draftDestination, setDraftDestination] = useState("");
@@ -1656,9 +1843,10 @@ function App() {
   useEffect(() => {
     if (!auth?.token) return;
     api("/api/bookings", { token: auth.token })
-      .then(({ bus_bookings: buses = [], hotel_bookings: hotels = [] }) => {
+      .then(({ bus_bookings: buses = [], hotel_bookings: hotels = [], transport_bookings: transport = [] }) => {
         setBusBookings(buses);
         setHotelBookings(hotels);
+        setTransportBookings(transport);
       })
       .catch((reason) => setError(reason.message));
   }, [auth?.token]);
@@ -1733,6 +1921,7 @@ function App() {
     setTrips([]);
     setBusBookings([]);
     setHotelBookings([]);
+    setTransportBookings([]);
     setSelectedTrip(null);
     setDeskCountry("");
     setShowTrips(false);
@@ -1811,10 +2000,117 @@ function App() {
     });
   }
 
+  async function handleChatBooking(message) {
+    const activePlan = [...messages].reverse().find((item) => item.plan)?.plan;
+    const requestedMode = /\b(train|rail|pakrail)\b/i.test(message)
+      ? "train"
+      : /\b(airplane|airplane|flight|plane|air)\b/i.test(message)
+        ? "airplane"
+        : /\b(bus|daewoo|faisal movers)\b/i.test(message)
+          ? "bus"
+          : activePlan?.transport_mode;
+    const flight = activePlan?.flight_quotes?.[0];
+    const travelDate = activePlan?.travel_date || flight?.departure_time?.slice(0, 10);
+    const streamId = `${Date.now()}-${Math.random()}`;
+    setPrompt("");
+    setDraftDestination("");
+    setError("");
+    setMessages((items) => [
+      ...items,
+      { role: "user", text: message },
+      { role: "assistant", text: "", status: "Preparing your Tripora reservation…", streaming: true, streamId },
+    ]);
+    setBusy(true);
+    try {
+      if (!activePlan || !["bus", "train", "airplane"].includes(requestedMode)) {
+        throw new Error("Please choose a bus, train, or airplane option from an active trip first.");
+      }
+      if (!travelDate) {
+        throw new Error("What travel date should I use? Please provide the date before I save a voucher.");
+      }
+      let booking;
+      if (requestedMode === "bus") {
+        const option = activePlan.bus_options?.find((item) => Number(item.fare_per_seat_pkr) > 0);
+        if (!option) throw new Error("There is no source-backed bus fare to reserve from this trip.");
+        booking = await api("/api/bookings/bus", {
+          method: "POST",
+          token: auth.token,
+          body: JSON.stringify({
+            operator: option.operator,
+            route: option.route,
+            travel_date: travelDate,
+            seats: Math.max(1, Number(activePlan.travelers) || 1),
+            fare_per_seat_pkr: Number(option.fare_per_seat_pkr),
+            bus_class: option.bus_class || null,
+            terminal_name: option.terminal_name || null,
+            departure_time: option.departure_time || option.departure_times?.split(/[,;]/)[0]?.trim() || null,
+            arrival_time: option.arrival_time || null,
+          }),
+        });
+        setBusBookings((items) => [booking, ...items.filter((item) => item.id !== booking.id)]);
+        setMessages((items) => items.map((item) => item.streamId === streamId
+          ? {
+            ...item,
+            text: `Tripora reservation ${booking.booking_reference} is saved in My booked trips. It is not operator-confirmed. Opening Safepay checkout…`,
+            status: "",
+            streaming: false,
+          }
+          : item));
+        try {
+          await startCheckout("bus", booking.id);
+        } catch (reason) {
+          setMessages((items) => items.map((item) => item.streamId === streamId
+            ? { ...item, text: `${item.text} Checkout could not start: ${reason.message} You can retry from My booked trips.` }
+            : item));
+        }
+        return;
+      }
+
+      const sourceOption = requestedMode === "airplane"
+        ? flight
+        : activePlan.transport_options?.find((option) => option.mode === "train");
+      const operator = sourceOption?.airline || sourceOption?.operator || sourceOption?.label
+        || (requestedMode === "train" ? "Pakistan Railways" : "Domestic airline");
+      const route = sourceOption?.route || `${activePlan.origin || "Pakistan"} → ${activePlan.destination || "Pakistan"}`;
+      const quoteInPkr = sourceOption?.currency === "PKR" ? Number(sourceOption.total_amount) : null;
+      booking = await api("/api/bookings/transport", {
+        method: "POST",
+        token: auth.token,
+        body: JSON.stringify({
+          mode: requestedMode,
+          operator,
+          route,
+          travel_date: travelDate,
+          travelers: Math.max(1, Number(activePlan.travelers) || 1),
+          total_fare_pkr: quoteInPkr > 0 ? quoteInPkr : null,
+        }),
+      });
+      setTransportBookings((items) => [booking, ...items.filter((item) => item.id !== booking.id)]);
+      setMessages((items) => items.map((item) => item.streamId === streamId
+        ? {
+          ...item,
+          text: `Tripora voucher ${booking.booking_reference} is saved in My booked trips. ${booking.email_delivery_status === "sent" ? "The voucher was emailed." : `Email delivery failed: ${booking.email_delivery_error || "SMTP is unavailable."}`} This is not an operator-confirmed ticket or a payment.`,
+          status: "",
+          streaming: false,
+        }
+        : item));
+    } catch (reason) {
+      setMessages((items) => items.map((item) => item.streamId === streamId
+        ? { ...item, text: reason.message, status: "", streaming: false }
+        : item));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function sendMessage(text = prompt) {
     if (voiceState === "listening") stopVoiceInput();
     const message = text.trim();
     if (!message || busy) return;
+    if (/\b(book|booking|reserve|ticket)\b|book\s+(kar|kardo|kardoo)|mere liye.*(kar do|book)/i.test(message)) {
+      await handleChatBooking(message);
+      return;
+    }
     setPrompt("");
     setDraftDestination("");
     setError("");
@@ -1916,6 +2212,7 @@ function App() {
     const savedBookings = await api("/api/bookings", { token: auth.token });
     setBusBookings(savedBookings.bus_bookings || []);
     setHotelBookings(savedBookings.hotel_bookings || []);
+    setTransportBookings(savedBookings.transport_bookings || []);
     return savedBookings;
   }
 
@@ -1935,8 +2232,12 @@ function App() {
       body: JSON.stringify(details),
     });
     setBusBookings((current) => [booking, ...current.filter((item) => item.id !== booking.id)]);
-    await startCheckout("bus", booking.id);
-    return booking;
+    try {
+      await startCheckout("bus", booking.id);
+      return booking;
+    } catch (reason) {
+      return { ...booking, checkout_error: reason.message };
+    }
   }
 
   async function reserveHotel(details) {
@@ -1956,8 +2257,10 @@ function App() {
       await api(`/api/bookings/${bookingType}/${booking.id}`, { method: "DELETE", token: auth.token });
       if (bookingType === "bus") {
         setBusBookings((current) => current.filter((item) => item.id !== booking.id));
-      } else {
+      } else if (bookingType === "hotel") {
         setHotelBookings((current) => current.filter((item) => item.id !== booking.id));
+      } else {
+        setTransportBookings((current) => current.filter((item) => item.id !== booking.id));
       }
     } catch (reason) {
       setError(reason.message);
@@ -2210,6 +2513,7 @@ function App() {
         <div className="booking-tabs" role="tablist" aria-label="Booking type">
           <button role="tab" aria-selected={activeBookingTab === "bus"} className={activeBookingTab === "bus" ? "active" : ""} onClick={() => setActiveBookingTab("bus")}><Bus size={15} /> Bus Tickets <span>{busBookings.length}</span></button>
           <button role="tab" aria-selected={activeBookingTab === "hotel"} className={activeBookingTab === "hotel" ? "active" : ""} onClick={() => setActiveBookingTab("hotel")}><Hotel size={15} /> Hotel Stays <span>{hotelBookings.length}</span></button>
+          <button role="tab" aria-selected={activeBookingTab === "transport"} className={activeBookingTab === "transport" ? "active" : ""} onClick={() => setActiveBookingTab("transport")}><Plane size={15} /> Train &amp; Air <span>{transportBookings.length}</span></button>
         </div>
         <div className="booking-drawer-list">
           {activeBookingTab === "bus" ? busBookings.length ? busBookings.map((booking) => {
@@ -2220,13 +2524,13 @@ function App() {
               <div className="saved-booking-details"><span><b>Travel</b>{new Date(`${booking.travel_date}T00:00:00`).toLocaleDateString()}</span><span><b>Seats</b>{booking.seats}{booking.seat_numbers ? ` · ${booking.seat_numbers}` : ""}</span><span><b>Total</b>PKR {Number(booking.total_fare_pkr).toLocaleString()}</span></div>
               <div className="saved-booking-actions">
                 {paid
-                  ? <button className="receipt-action" onClick={() => showReceipt("bus", booking)}>View Ticket</button>
+                  ? <button className="receipt-action" onClick={() => showReceipt("bus", booking)}>View Tripora Receipt</button>
                   : <button className="receipt-action" onClick={() => startCheckout("bus", booking.id).catch((reason) => setError(reason.message))}>Pay Now via Safepay</button>}
                 {!paid && <button className="cancel-booking-action" disabled={Boolean(booking.safepay_tracker)} title={booking.safepay_tracker ? "Cancel checkout with Safepay before removing this reservation." : "Cancel reservation"} onClick={() => cancelBooking("bus", booking)}><Trash2 size={14} /> Cancel</button>}
               </div>
             </article>;
           }) : <div className="trips-empty"><Bus size={24} /><b>No bus tickets yet</b><span>Your bus reservations will appear here.</span></div>
-            : hotelBookings.length ? hotelBookings.map((booking) => {
+            : activeBookingTab === "hotel" ? hotelBookings.length ? hotelBookings.map((booking) => {
               const paid = booking.status === "Confirmed & Paid";
               return <article className="saved-booking-card" key={`hotel-${booking.id}`}>
                 <div className="saved-booking-title"><span className="saved-trip-icon"><Hotel size={17} /></span><div><b>{booking.hotel_name}</b><small>{booking.booking_reference}</small></div><span className={`booking-status ${paid ? "paid" : "pending"}`}>{booking.status}</span></div>
@@ -2240,7 +2544,21 @@ function App() {
                   {!paid && <button className="cancel-booking-action" disabled={Boolean(booking.safepay_tracker)} title={booking.safepay_tracker ? "Cancel checkout with Safepay before removing this reservation." : "Cancel reservation"} onClick={() => cancelBooking("hotel", booking)}><Trash2 size={14} /> Cancel</button>}
                 </div>
               </article>;
-            }) : <div className="trips-empty"><Hotel size={24} /><b>No hotel stays yet</b><span>Your hotel reservations will appear here.</span></div>}
+            }) : <div className="trips-empty"><Hotel size={24} /><b>No hotel stays yet</b><span>Your hotel reservations will appear here.</span></div>
+              : transportBookings.length ? transportBookings.map((booking) => <article className="saved-booking-card" key={`transport-${booking.id}`}>
+                <div className="saved-booking-title"><span className="saved-trip-icon"><Plane size={17} /></span><div><b>{booking.operator} · {booking.mode}</b><small>{booking.booking_reference}</small></div><span className="booking-status pending">{booking.status}</span></div>
+                <p>{booking.route}</p>
+                <div className="saved-booking-details">
+                  <span><b>Travel</b>{new Date(`${booking.travel_date}T00:00:00`).toLocaleDateString()}</span>
+                  <span><b>Travelers</b>{booking.travelers}</span>
+                  <span><b>Fare</b>{booking.total_fare_pkr != null ? `PKR ${Number(booking.total_fare_pkr).toLocaleString()}` : "Not verified"}</span>
+                </div>
+                <p className="source-note">Internal Tripora voucher only; not operator-confirmed and no payment was processed.</p>
+                <small className="assigned-labels">{booking.email_delivery_status === "sent" ? "Voucher emailed." : `Email not delivered: ${booking.email_delivery_error || "SMTP is unavailable."}`}</small>
+                <div className="saved-booking-actions">
+                  <button className="cancel-booking-action" onClick={() => cancelBooking("transport", booking)}><Trash2 size={14} /> Cancel voucher</button>
+                </div>
+              </article>) : <div className="trips-empty"><Plane size={24} /><b>No train or air vouchers yet</b><span>Your Tripora vouchers will appear here.</span></div>}
         </div>
       </section>
     </div>}

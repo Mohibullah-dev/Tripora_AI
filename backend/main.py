@@ -9,8 +9,12 @@ import json
 import logging
 import os
 import re
+import smtplib
+import ssl
 import time
 import uuid
+from email.message import EmailMessage
+from html import escape
 from io import BytesIO
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
@@ -29,7 +33,7 @@ from sqlalchemy.orm import Session
 from agents import plan_trip, plan_trip_stream
 from auth import create_access_token, get_current_user, hash_password, verify_password
 from database import get_db, init_db
-from models import BusBooking, HotelBooking, Trip, TripPhoto, User
+from models import BusBooking, HotelBooking, TransportBooking, Trip, TripPhoto, User
 from payments import (
     SafepayError,
     build_checkout_url,
@@ -111,6 +115,30 @@ class BusBookingBody(BaseModel):
     @field_validator("operator", "route")
     @classmethod
     def strip_required_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("This field must not be empty.")
+        return cleaned
+
+    @field_validator("travel_date")
+    @classmethod
+    def require_current_or_future_date(cls, value: date) -> date:
+        if value < date.today():
+            raise ValueError("Travel date must be today or later.")
+        return value
+
+
+class TransportBookingBody(BaseModel):
+    mode: Literal["train", "airplane"]
+    operator: str = Field(min_length=1, max_length=120)
+    route: str = Field(min_length=1, max_length=255)
+    travel_date: date
+    travelers: int = Field(ge=1, le=30)
+    total_fare_pkr: float | None = Field(default=None, gt=0, le=100_000_000)
+
+    @field_validator("operator", "route")
+    @classmethod
+    def strip_transport_text(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("This field must not be empty.")
@@ -227,7 +255,10 @@ def _bus_booking_json(booking: BusBooking) -> dict[str, Any]:
         "transaction_id": booking.transaction_id,
         "payment_method": booking.payment_method,
         "status": booking.status,
+        "operator_confirmed": False,
         "paid_at": booking.paid_at.isoformat() if booking.paid_at else None,
+        "email_delivery_status": booking.email_delivery_status,
+        "email_delivery_error": booking.email_delivery_error,
         "created_at": booking.created_at.isoformat(),
     }
 
@@ -255,8 +286,110 @@ def _hotel_booking_json(booking: HotelBooking) -> dict[str, Any]:
         "payment_method": booking.payment_method,
         "status": booking.status,
         "paid_at": booking.paid_at.isoformat() if booking.paid_at else None,
+        "email_delivery_status": booking.email_delivery_status,
+        "email_delivery_error": booking.email_delivery_error,
         "created_at": booking.created_at.isoformat(),
     }
+
+
+def _transport_booking_json(booking: TransportBooking) -> dict[str, Any]:
+    return {
+        "booking_type": "transport",
+        "id": booking.id,
+        "mode": booking.mode,
+        "operator": booking.operator,
+        "route": booking.route,
+        "travel_date": booking.travel_date.isoformat(),
+        "travelers": booking.travelers,
+        "total_fare_pkr": booking.total_fare_pkr,
+        "booking_reference": booking.booking_reference,
+        "status": booking.status,
+        "operator_confirmed": False,
+        "email_delivery_status": booking.email_delivery_status,
+        "email_delivery_error": booking.email_delivery_error,
+        "created_at": booking.created_at.isoformat(),
+    }
+
+
+def _send_booking_email(
+    recipient: str,
+    booking_reference: str,
+    mode: str,
+    status_text: str,
+    fields: dict[str, Any],
+) -> tuple[bool, str | None]:
+    host = os.getenv("SMTP_HOST", "").strip()
+    username = os.getenv("SMTP_USER", "").strip()
+    password = os.getenv("SMTP_PASS", "")
+    if not host or not username or not password:
+        return False, "SMTP_HOST, SMTP_USER, and SMTP_PASS must be configured."
+    try:
+        port = int(os.getenv("SMTP_PORT", "587"))
+    except ValueError:
+        return False, "SMTP_PORT must be a valid port number."
+    sender = os.getenv("SMTP_FROM", username).strip()
+    safe_values = {key: escape(str(value)) for key, value in fields.items() if value is not None}
+    rows = "".join(
+        f"<tr><th align='left'>{escape(key.replace('_', ' ').title())}</th><td>{value}</td></tr>"
+        for key, value in safe_values.items()
+    )
+    message = EmailMessage()
+    message["Subject"] = f"Tripora {mode.title()} Voucher · {booking_reference}"
+    message["From"] = sender
+    message["To"] = recipient
+    message.set_content(
+        f"Tripora {mode} voucher {booking_reference}. {status_text}. "
+        "This is an internal Tripora record and is not an operator-confirmed ticket."
+    )
+    message.add_alternative(
+        "<html><body>"
+        f"<h1>Tripora {escape(mode.title())} Voucher</h1>"
+        f"<p><strong>Reference:</strong> {escape(booking_reference)}</p>"
+        f"<p><strong>Status:</strong> {escape(status_text)}</p>"
+        "<table>" + rows + "</table>"
+        "<p>This is an internal Tripora voucher only. It is not an operator-confirmed "
+        "reservation, ticket, or proof of payment. Confirm availability and complete "
+        "the booking with the operator.</p>"
+        "</body></html>",
+        subtype="html",
+    )
+    try:
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, context=ssl.create_default_context(), timeout=20) as smtp:
+                smtp.login(username, password)
+                smtp.send_message(message)
+        else:
+            with smtplib.SMTP(host, port, timeout=20) as smtp:
+                smtp.ehlo()
+                smtp.starttls(context=ssl.create_default_context())
+                smtp.ehlo()
+                smtp.login(username, password)
+                smtp.send_message(message)
+    except (OSError, smtplib.SMTPException) as exc:
+        return False, f"SMTP delivery failed ({type(exc).__name__})."
+    return True, None
+
+
+def _deliver_booking_email(
+    db: Session,
+    user: User,
+    booking: BusBooking | HotelBooking | TransportBooking,
+    mode: str,
+    fields: dict[str, Any],
+) -> None:
+    sent, error = _send_booking_email(
+        user.email,
+        booking.booking_reference,
+        mode,
+        booking.status,
+        fields,
+    )
+    booking.email_delivery_status = "sent" if sent else "failed"
+    booking.email_delivery_error = error
+    if error:
+        logger.warning("Booking email was not delivered for %s: %s", booking.booking_reference, error)
+    db.commit()
+    db.refresh(booking)
 
 
 @app.get("/api/health")
@@ -346,6 +479,10 @@ def _chat_context(
             "origin": old_itinerary.get("origin"),
             "days": existing_trip.days,
             "travelers": existing_trip.travelers,
+            "travel_date": old_itinerary.get("travel_date"),
+            "season": old_itinerary.get("season"),
+            "traveler_group": old_itinerary.get("traveler_group"),
+            "budget_tier": old_itinerary.get("budget_tier"),
             "budget_pkr": existing_trip.budget_pkr if existing_trip.budget_pkr and existing_trip.budget_pkr > 0 else None,
             "transport_mode": old_itinerary.get("transport_mode"),
             "language": old_itinerary.get("language", "english"),
@@ -380,7 +517,8 @@ def _save_chat_result(
             route_fields = {
                 "hotel": ("hotels", "hotels_available"),
                 "transport": ("transport_mode", "transport_estimate", "transport_note", "flight_quotes"),
-                "bus": ("bus_options", "bus_message"),
+                "bus": ("bus_options", "bus_message", "transport_mode"),
+                "local_transport": ("pakbus_transport",),
                 "weather": ("weather",),
                 "weather_only": ("weather",),
                 "photos": ("images", "research", "research_message"),
@@ -666,7 +804,51 @@ def create_bus_booking(
     db.add(booking)
     db.commit()
     db.refresh(booking)
+    _deliver_booking_email(
+        db,
+        user,
+        booking,
+        "bus",
+        {
+            "operator": booking.operator,
+            "route": booking.route,
+            "travel_date": booking.travel_date,
+            "seats": booking.seats,
+            "total_fare_pkr": f"PKR {booking.total_fare_pkr:,.0f}",
+            "payment": "Not yet paid",
+        },
+    )
     return _bus_booking_json(booking)
+
+
+@app.post("/api/bookings/transport", status_code=status.HTTP_201_CREATED)
+def create_transport_booking(
+    body: TransportBookingBody,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> dict[str, Any]:
+    booking = TransportBooking(
+        user_id=user.id,
+        mode=body.mode,
+        operator=body.operator,
+        route=body.route,
+        travel_date=body.travel_date,
+        travelers=body.travelers,
+        total_fare_pkr=body.total_fare_pkr,
+        booking_reference=f"TRP-{uuid.uuid4().hex[:6].upper()}",
+    )
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    fields = {
+        "operator": booking.operator,
+        "route": booking.route,
+        "travel_date": booking.travel_date,
+        "travelers": booking.travelers,
+        "total_fare_pkr": f"PKR {booking.total_fare_pkr:,.0f}" if booking.total_fare_pkr is not None else "Not verified",
+    }
+    _deliver_booking_email(db, user, booking, booking.mode, fields)
+    return _transport_booking_json(booking)
 
 
 @app.post("/api/bookings/hotel", status_code=status.HTTP_201_CREATED)
@@ -692,6 +874,21 @@ def create_hotel_booking(
     db.add(booking)
     db.commit()
     db.refresh(booking)
+    _deliver_booking_email(
+        db,
+        user,
+        booking,
+        "hotel",
+        {
+            "hotel": booking.hotel_name,
+            "city": booking.city,
+            "check_in_date": booking.check_in_date,
+            "nights": booking.nights,
+            "rooms": booking.rooms,
+            "total_amount_pkr": f"PKR {booking.total_amount_pkr:,.0f}",
+            "payment": "Not yet paid",
+        },
+    )
     return _hotel_booking_json(booking)
 
 
@@ -710,9 +907,15 @@ def list_bookings(
         .where(HotelBooking.user_id == user.id)
         .order_by(HotelBooking.created_at.desc(), HotelBooking.id.desc())
     ).all()
+    transport_bookings = db.scalars(
+        select(TransportBooking)
+        .where(TransportBooking.user_id == user.id)
+        .order_by(TransportBooking.created_at.desc(), TransportBooking.id.desc())
+    ).all()
     return {
         "bus_bookings": [_bus_booking_json(booking) for booking in bus_bookings],
         "hotel_bookings": [_hotel_booking_json(booking) for booking in hotel_bookings],
+        "transport_bookings": [_transport_booking_json(booking) for booking in transport_bookings],
     }
 
 
@@ -721,8 +924,12 @@ def _find_booking(
     booking_type: str,
     booking_id: int,
     user_id: int | None = None,
-) -> BusBooking | HotelBooking:
-    model = BusBooking if booking_type == "bus" else HotelBooking
+) -> BusBooking | HotelBooking | TransportBooking:
+    model = {
+        "bus": BusBooking,
+        "hotel": HotelBooking,
+        "transport": TransportBooking,
+    }[booking_type]
     query = select(model).where(model.id == booking_id)
     if user_id is not None:
         query = query.where(model.user_id == user_id)
@@ -881,6 +1088,28 @@ def _confirm_payment(
     if not is_valid_tracker_signature(tracker, signature):
         raise HTTPException(status_code=400, detail="Safepay payment signature is invalid.")
     if booking.status == "Confirmed & Paid":
+        if booking.email_delivery_status != "sent":
+            email_fields = (
+                {
+                    "operator": booking.operator,
+                    "route": booking.route,
+                    "travel_date": booking.travel_date,
+                    "seats": booking.seats,
+                    "total_fare_pkr": f"PKR {booking.total_fare_pkr:,.0f}",
+                    "transaction_id": booking.transaction_id,
+                }
+                if booking_type == "bus"
+                else {
+                    "hotel": booking.hotel_name,
+                    "city": booking.city,
+                    "check_in_date": booking.check_in_date,
+                    "nights": booking.nights,
+                    "rooms": booking.rooms,
+                    "total_amount_pkr": f"PKR {booking.total_amount_pkr:,.0f}",
+                    "transaction_id": booking.transaction_id,
+                }
+            )
+            _deliver_booking_email(db, booking.user, booking, booking_type, email_fields)
         return {"booking_type": booking_type, "booking": _booking_data(booking_type, booking)}
     if booking.status != "Reserved / Ready to Pay":
         raise HTTPException(status_code=409, detail="This reservation is no longer payable.")
@@ -916,6 +1145,29 @@ def _confirm_payment(
     booking.paid_at = _payment_timestamp(payment)
     db.commit()
     db.refresh(booking)
+    email_fields = (
+        {
+            "operator": booking.operator,
+            "route": booking.route,
+            "travel_date": booking.travel_date,
+            "seats": booking.seats,
+            "seat_numbers": booking.seat_numbers,
+            "total_fare_pkr": f"PKR {booking.total_fare_pkr:,.0f}",
+            "transaction_id": booking.transaction_id,
+        }
+        if booking_type == "bus"
+        else {
+            "hotel": booking.hotel_name,
+            "city": booking.city,
+            "check_in_date": booking.check_in_date,
+            "nights": booking.nights,
+            "rooms": booking.rooms,
+            "room_numbers": booking.room_numbers,
+            "total_amount_pkr": f"PKR {booking.total_amount_pkr:,.0f}",
+            "transaction_id": booking.transaction_id,
+        }
+    )
+    _deliver_booking_email(db, booking.user, booking, booking_type, email_fields)
     return {"booking_type": booking_type, "booking": _booking_data(booking_type, booking)}
 
 
@@ -968,7 +1220,7 @@ def _delete_booking(db: Session, booking_type: str, booking_id: int, user_id: in
     booking = _find_booking(db, booking_type, booking_id, user_id)
     if booking.status == "Confirmed & Paid":
         raise HTTPException(status_code=409, detail="Paid bookings cannot be cancelled here.")
-    if booking.safepay_tracker:
+    if isinstance(booking, (BusBooking, HotelBooking)) and booking.safepay_tracker:
         raise HTTPException(
             status_code=409,
             detail="Checkout has started. Cancel it with Safepay before removing this reservation.",
@@ -979,7 +1231,7 @@ def _delete_booking(db: Session, booking_type: str, booking_id: int, user_id: in
 
 @app.delete("/api/bookings/{booking_type}/{booking_id}")
 def delete_booking(
-    booking_type: Literal["bus", "hotel"],
+    booking_type: Literal["bus", "hotel", "transport"],
     booking_id: int,
     db: Annotated[Session, Depends(get_db)],
     user: Annotated[User, Depends(get_current_user)],

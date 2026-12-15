@@ -154,6 +154,44 @@
   line-height: 1.6;
 }
 
+.pakbus-answer {
+  overflow-wrap: anywhere;
+  padding: 14px;
+  border: 1px solid #e6e9e7;
+  border-radius: 12px;
+  background: #f7f8f6;
+  color: #263b40;
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+
+.dark .pakbus-answer {
+  border-color: #27272a;
+  background: rgb(24 24 27 / 90%);
+  color: #f4f4f5;
+}
+
+.pakbus-data-group {
+  margin-top: 12px;
+  color: #263b40;
+  font-size: 13px;
+}
+
+.dark .pakbus-data-group {
+  color: #f4f4f5;
+}
+
+.pakbus-data-group ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+.pakbus-unavailable {
+  border-color: #e8c9bd;
+  background: #fff8f4;
+}
+
 .booked-link {
   min-height: 54px;
 }
@@ -391,7 +429,8 @@
 }
 
 .transport-option:hover,
-.transport-option:focus-visible {
+.transport-option:focus-visible,
+.transport-option[aria-pressed="true"] {
   border-color: #c6a665;
   background: #fcfaf4;
   transform: translateY(-1px);
@@ -532,6 +571,43 @@
 
 .transport-cost a {
   color: #82683d;
+}
+
+.transport-comparison {
+  display: grid;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.transport-comparison-row {
+  display: grid;
+  grid-template-columns: minmax(130px, 0.8fr) minmax(0, 1.4fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 11px;
+  border: 1px solid #dfe5e2;
+  border-radius: 7px;
+  color: #40545c;
+  font-size: 12px;
+}
+
+.transport-comparison-row small {
+  grid-column: 1 / -1;
+  color: #76878b;
+}
+
+.transport-comparison-row a {
+  color: #82683d;
+}
+
+.local-tips-card ul {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding-left: 20px;
+  color: #40545c;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .research-source {
@@ -3144,7 +3220,8 @@
 }
 
 .workspace .transport-option:hover,
-.workspace .transport-option:focus-visible {
+.workspace .transport-option:focus-visible,
+.workspace .transport-option[aria-pressed="true"] {
   border-color: var(--tp-text);
   background: var(--tp-card-elevated);
 }
@@ -4919,4 +4996,54 @@
     right: 12px;
     bottom: auto;
   }
+}
+
+[data-theme="dark"] .workspace .local-tips-card .local-tips-subtitle,
+[data-theme="dark"] .workspace .transport-result .section-heading > div > span,
+[data-theme="dark"] .workspace .mode-transport-result .section-heading > div > span,
+[data-theme="dark"] .workspace .mode-transport-result .transport-mode-operator,
+[data-theme="dark"] .workspace .bus-results .section-heading > div > span,
+[data-theme="dark"] .workspace .cost-calculator-card .section-heading > div > span {
+  color: #e4e4e7;
+}
+
+[data-theme="dark"] .workspace .local-tips-card .local-tips-list {
+  color: #e4e4e7;
+}
+
+[data-theme="dark"] .workspace .transport-breakdown-row {
+  color: #e4e4e7;
+}
+
+[data-theme="dark"] .workspace .transport-breakdown-row > b,
+[data-theme="dark"] .workspace .transport-breakdown-row > span {
+  color: #e4e4e7;
+}
+
+[data-theme="dark"] .workspace .transport-breakdown-row small {
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .workspace .bus-results .bus-details > span,
+[data-theme="dark"] .workspace .bus-results .bus-details b,
+[data-theme="dark"] .workspace .bus-results .bus-fares > span,
+[data-theme="dark"] .workspace .bus-results .bus-card-heading small {
+  color: #e4e4e7;
+}
+
+[data-theme="dark"] .workspace .bus-results .bus-fares small {
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .workspace .cost-calculator-card .cost-row-copy b,
+[data-theme="dark"] .workspace .cost-calculator-card .cost-row-value strong {
+  color: #e4e4e7;
+}
+
+[data-theme="dark"] .workspace .cost-calculator-card .cost-row-copy small,
+[data-theme="dark"] .workspace .cost-calculator-card .cost-row-value small,
+[data-theme="dark"] .workspace .cost-calculator-card .cost-total-label,
+[data-theme="dark"] .workspace .cost-calculator-card .cost-total-sub,
+[data-theme="dark"] .workspace .cost-calculator-card .cost-selector-label {
+  color: #cbd5e1;
 }

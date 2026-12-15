@@ -520,7 +520,7 @@ async function reverseGeocodePakistan(lat: number, lng: number): Promise<MapPlac
         const data = await res.json();
         const props = data?.features?.[0]?.properties;
         const formatted = props?.formatted;
-        if (formatted) {
+        if (formatted && String(props?.country_code || "").toLowerCase() === "pk") {
           return {
             name: props?.name || props?.street || props?.suburb || props?.city || String(formatted).split(",")[0].trim(),
             address: String(formatted),
@@ -541,7 +541,7 @@ async function reverseGeocodePakistan(lat: number, lng: number): Promise<MapPlac
     );
     if (!res.ok) return null;
     const data = await res.json();
-    if (!data?.display_name) return null;
+    if (!data?.display_name || String(data?.address?.country_code || "").toLowerCase() !== "pk") return null;
     return {
       name: data.name || String(data.display_name).split(",")[0].trim(),
       address: String(data.display_name),
@@ -571,6 +571,14 @@ async function fetchRouteWithFallback(
   travelMode: "drive" | "motorcycle" | "walk",
   signal: AbortSignal,
 ): Promise<RouteResult> {
+  const [originCheck, destinationCheck] = await Promise.all([
+    reverseGeocodePakistan(origin[0], origin[1]),
+    reverseGeocodePakistan(dest[0], dest[1]),
+  ]);
+  if (!originCheck || !destinationCheck) {
+    throw new Error("Tripora routing is available only for routes within Pakistan.");
+  }
+
   if (GEOAPIFY_KEY) {
     try {
       const params = new URLSearchParams({

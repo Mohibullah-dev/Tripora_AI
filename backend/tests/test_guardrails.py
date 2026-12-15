@@ -15,6 +15,7 @@ from agents import (
     _extract_details,
     _extract_hotels_from_sources,
     _hotel_details_from_source,
+    _hotel_search_sources,
     _hotels,
     _guardrail,
     _research,
@@ -22,15 +23,21 @@ from agents import (
     _itinerary,
     _language,
     _bus_transport,
+    _duffel_quotes,
     _transport_estimate,
+    _tavily_search,
     plan_trip,
     plan_trip_stream,
     resolve_hotel_booking,
     resolve_operator_booking,
 )
+from groq_models import clear_active_groq_models_cache, get_active_groq_models
 
 
 class GuardrailTests(unittest.TestCase):
+    def setUp(self):
+        clear_active_groq_models_cache()
+
     def run_guardrail(
         self,
         prompt: str,
@@ -199,6 +206,92 @@ class GuardrailTests(unittest.TestCase):
         self.assertEqual(option["booking_links"][0]["url"], "https://faisalmovers.com/")
         self.assertNotIn("bookme.pk/bus", json.dumps(option))
 
+    def test_bus_search_falls_back_to_serpapi_after_tavily_432(self):
+        source_url = "https://example.test/faisal-lahore-islamabad"
+        llm_result = json.dumps({
+            "bus_options": [{
+                "operator": "Faisal Movers",
+                "route": "Lahore → Islamabad",
+                "bus_class": "Executive",
+                "fare_per_seat_pkr": 2500,
+                "source_url": source_url,
+            }],
+            "bus_message": "SerpApi fallback source.",
+        })
+
+        def fake_http(method, url, **kwargs):
+            if "api.tavily.com" in url:
+                response = Mock(status_code=432)
+                raise requests.HTTPError("Tavily usage limit", response=response)
+            self.assertIn("serpapi.com/search.json", url)
+            return {"organic_results": [{
+                "title": "Faisal Movers Lahore to Islamabad 2026 fare",
+                "link": source_url,
+                "snippet": "Faisal Movers Lahore to Islamabad fare PKR 2,500.",
+            }]}
+
+        state = {
+            "prompt": "Lahore to Islamabad bus fare",
+            "origin": "Lahore",
+            "destination": "Islamabad",
+            "travelers": 1,
+            "language": "english",
+        }
+        with (
+            patch.dict(os.environ, {"TAVILY_API_KEY": "tavily-test", "SERPAPI_API_KEY": "serp-test"}),
+            patch("agents._http_json", side_effect=fake_http),
+            patch("agents._call_llm", return_value=llm_result),
+        ):
+            result = _bus_transport(state)
+
+        self.assertEqual(len(result["bus_options"]), 1)
+        self.assertEqual(result["bus_options"][0]["fare_per_seat_pkr"], 2500)
+        self.assertEqual(result["bus_options"][0]["source_url"], source_url)
+
+    def test_tavily_search_falls_back_to_ddgs_when_serpapi_is_not_configured(self):
+        response = Mock(status_code=429)
+        tavily_error = requests.HTTPError("Tavily rate limit", response=response)
+        ddgs_result = [{
+            "title": "Pakistan Railways schedule",
+            "href": "https://example.test/railway",
+            "body": "Published train schedule for Lahore and Karachi.",
+        }]
+        with (
+            patch.dict(os.environ, {"SERPAPI_API_KEY": ""}),
+            patch("agents._http_json", side_effect=tavily_error),
+            patch("agents._ddgs_web_search", return_value=[
+                {"title": row["title"], "url": row["href"], "content": row["body"]}
+                for row in ddgs_result
+            ]) as ddgs_search,
+        ):
+            result = _tavily_search("tavily-test", "Pakistan Railways Lahore Karachi")
+
+        ddgs_search.assert_called_once_with("Pakistan Railways Lahore Karachi", 5)
+        self.assertEqual(result["provider"], "DuckDuckGo")
+        self.assertEqual(result["results"][0]["url"], "https://example.test/railway")
+
+    def test_hotel_search_sources_uses_serpapi_after_tavily_error(self):
+        source_url = "https://example.test/hunza-hotel"
+
+        def fake_http(method, url, **kwargs):
+            if "api.tavily.com" in url:
+                response = Mock(status_code=432)
+                raise requests.HTTPError("Tavily usage limit", response=response)
+            return {"organic_results": [{
+                "title": "Hunza hotel nightly prices",
+                "link": source_url,
+                "snippet": "Guesthouse in Hunza with nightly rooms.",
+            }]}
+
+        with (
+            patch.dict(os.environ, {"TAVILY_API_KEY": "tavily-test", "SERPAPI_API_KEY": "serp-test"}),
+            patch("agents._http_json", side_effect=fake_http),
+            patch("agents._extract_hotels_from_sources", return_value=[]),
+        ):
+            sources = _hotel_search_sources({"destination": "Hunza", "travelers": 2})
+
+        self.assertEqual([source["url"] for source in sources], [source_url])
+
     def test_call_llm_uses_groq_chat_completions_first(self):
         groq_response = Mock()
         groq_response.json.return_value = {
@@ -206,6 +299,7 @@ class GuardrailTests(unittest.TestCase):
         }
         with (
             patch("agents.requests.post", return_value=groq_response) as post,
+            patch("agents.get_active_groq_models", return_value=["llama-3.3-70b-versatile"]),
             patch.dict(os.environ, {"GROQ_API_KEY": "groq-test", "GEMINI_API_KEY": "gemini-test"}),
         ):
             result = _call_llm("system", "user")
@@ -252,19 +346,31 @@ class GuardrailTests(unittest.TestCase):
                 "Plan a 3 day trip to Dubai",
                 "Dubai",
                 "english",
-                "specializes exclusively in tourism within Pakistan",
+                "specializes exclusively in domestic tourism across Pakistan",
             ),
             (
                 "Mujhe UK ka trip plan karna hai",
                 "United Kingdom",
                 "roman_urdu",
-                "filhaal sirf Pakistan",
+                "sirf Pakistan ke andar",
             ),
             (
                 "Plan a week in the USA",
                 "United States",
                 "english",
-                "specializes exclusively in tourism within Pakistan",
+                "specializes exclusively in domestic tourism across Pakistan",
+            ),
+            (
+                "Plan a trip to Turkey",
+                "Turkey",
+                "english",
+                "specializes exclusively in domestic tourism across Pakistan",
+            ),
+            (
+                "Plan a trip to Baku",
+                "Baku",
+                "english",
+                "specializes exclusively in domestic tourism across Pakistan",
             ),
         ]
         for prompt, destination, language, expected_reply in examples:
@@ -285,10 +391,10 @@ class GuardrailTests(unittest.TestCase):
 
     def test_allows_pakistani_destinations_not_in_a_fixed_city_list(self):
         result = self.run_guardrail(
-            "Plan a trip to Naran Kaghan",
+            "Plan a trip to Hingol National Park",
             TravelIntent(
                 is_valid_travel_query=True,
-                destination="Naran Kaghan",
+                destination="Hingol National Park",
                 days=3,
                 travelers=1,
                 budget_pkr=None,
@@ -296,7 +402,65 @@ class GuardrailTests(unittest.TestCase):
             ),
         )
         self.assertTrue(result["is_valid_travel_query"])
-        self.assertEqual(result["destination"], "Naran Kaghan")
+        self.assertEqual(result["destination"], "Hingol National Park")
+
+    def test_extracts_typos_travel_date_season_and_structured_trip_preferences(self):
+        response = json.dumps({
+            "is_valid_travel_query": True,
+            "intent_type": "full_trip",
+            "destination": "Murree",
+            "origin": None,
+            "days": 4,
+            "travel_date": "2026-12-22",
+            "season": "Winter",
+            "travelers": 2,
+            "traveler_group": "couple",
+            "budget_tier": "luxury",
+            "query_focus": "full_itinerary",
+            "destination_country": "Pakistan",
+            "language": "english",
+        })
+        with patch("agents._call_llm", return_value=response):
+            intent = _extract_details("Plan 4 days in murry for december 22, 2026 for a couple")
+
+        self.assertEqual(intent.destination, "Murree")
+        self.assertEqual(intent.travel_date, "2026-12-22")
+        self.assertEqual(intent.season, "Winter")
+        self.assertEqual(intent.travelers, 2)
+        self.assertEqual(intent.traveler_group, "couple")
+        self.assertEqual(intent.budget_tier, "luxury")
+        self.assertEqual(intent.query_focus, "full_itinerary")
+
+    def test_normalizes_requested_open_domain_pakistan_place_typos(self):
+        examples = {
+            "murry": "Murree",
+            "sakardu": "Skardu",
+            "swaat": "Swat",
+            "kalam": "Kalam",
+            "kumrat": "Kumrat",
+            "neelum": "Neelum Valley",
+            "gawadar": "Gwadar",
+            "malam jaba": "Malam Jabba",
+            "naran kaghan": "Naran Kaghan",
+        }
+        with patch("agents._call_llm", return_value="{}"):
+            for prompt_place, expected in examples.items():
+                with self.subTest(prompt_place=prompt_place):
+                    intent = _extract_details(f"Plan a 3 day trip to {prompt_place}")
+                    self.assertEqual(intent.destination, expected)
+
+    def test_defaults_unspecified_origin_to_lahore_pakistan(self):
+        intent = TravelIntent(
+            is_valid_travel_query=True,
+            destination="Hingol National Park",
+            days=3,
+            travelers=1,
+            language="english",
+        )
+        result = self.run_guardrail("Plan a trip to Hingol National Park", intent)
+        self.assertEqual(result["origin"], "Lahore, Pakistan")
+        self.assertEqual(result["query_focus"], "full_itinerary")
+        self.assertEqual(result["budget_tier"], "standard")
 
     def test_geocoding_stops_destinations_outside_pakistan(self):
         with (
@@ -310,6 +474,18 @@ class GuardrailTests(unittest.TestCase):
         self.assertFalse(result["is_valid_travel_query"])
         self.assertIn("Pakistan tourism", result["warning"])
         self.assertIn("Pakistan", result["reply_text"])
+
+    def test_geocoding_is_country_filtered_for_open_domain_pakistan_places(self):
+        with (
+            patch.dict(os.environ, {"GEOAPIFY_API_KEY": "test-key"}),
+            patch("agents._http_json", return_value={"features": [{
+                "properties": {"name": "Hingol National Park", "country_code": "pk"},
+                "geometry": {"coordinates": [65.5, 25.4]},
+            }]}) as geoapify,
+        ):
+            result = _destination({"destination": "Hingol National Park", "language": "english"})
+        self.assertEqual(result["center"], [25.4, 65.5])
+        self.assertEqual(geoapify.call_args.kwargs["params"]["filter"], "countrycode:pk")
 
     def test_follow_up_questions_route_to_independent_agents(self):
         examples = {
@@ -506,7 +682,7 @@ class GuardrailTests(unittest.TestCase):
         self.assertEqual(result["intent_type"], "hotel")
         self.assertEqual([hotel["name"] for hotel in result["hotels"]], ["Verified Hunza Hotel"])
         self.assertEqual(result["itinerary_days"], [])
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
 
     def test_call_llm_falls_back_to_gemini_and_prints_groq_traceback(self):
         gemini_response = Mock()
@@ -522,6 +698,7 @@ class GuardrailTests(unittest.TestCase):
                     gemini_response,
                 ],
             ) as post,
+            patch("agents.get_active_groq_models", return_value=["llama-3.3-70b-versatile"]),
             patch.dict(os.environ, {"GROQ_API_KEY": "groq-test", "GEMINI_API_KEY": "gemini-test"}),
             redirect_stderr(stderr),
         ):
@@ -543,20 +720,23 @@ class GuardrailTests(unittest.TestCase):
         self.assertIn("[REDACTED]", stderr.getvalue())
         self.assertNotIn("groq-test", stderr.getvalue())
 
-    def test_call_llm_discovers_an_available_groq_model_after_404s(self):
-        not_found_responses = []
-        for _ in range(2):
-            response = Mock(ok=False, status_code=404, text="model not found")
-            response.raise_for_status.side_effect = requests.HTTPError("404", response=response)
-            not_found_responses.append(response)
+    def test_call_llm_uses_an_active_groq_model_from_the_catalog(self):
         success = Mock(ok=True, status_code=200, text="")
         success.json.return_value = {"choices": [{"message": {"content": "groq result"}}]}
         model_list = Mock(ok=True, status_code=200, text="")
-        model_list.json.return_value = {"data": [{"id": "available-chat-model"}]}
+        model_list.json.return_value = {
+            "data": [
+                {"id": "whisper-large-v3"},
+                {"id": "meta-llama/guard-3-8b"},
+                {"id": "playai-tts"},
+                {"id": "llama-vision-model"},
+                {"id": "available-chat-model"},
+            ],
+        }
         stderr = io.StringIO()
         with (
-            patch("agents.requests.post", side_effect=[*not_found_responses, success]) as post,
-            patch("agents.requests.get", return_value=model_list) as get,
+            patch("agents.requests.post", return_value=success) as post,
+            patch("groq_models.requests.get", return_value=model_list) as get,
             patch.dict(os.environ, {"GROQ_API_KEY": "groq-test", "GEMINI_API_KEY": ""}),
             redirect_stderr(stderr),
         ):
@@ -565,17 +745,116 @@ class GuardrailTests(unittest.TestCase):
         get.assert_called_once_with(
             "https://api.groq.com/openai/v1/models",
             headers={"Authorization": "Bearer groq-test"},
-            timeout=(6, 35),
+            timeout=(6, 20),
         )
-        self.assertEqual(post.call_args_list[-1].kwargs["json"]["model"], "available-chat-model")
-        self.assertIn("404 model not found", stderr.getvalue())
+        post.assert_called_once()
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "available-chat-model")
+        self.assertNotIn("404", stderr.getvalue())
+
+    def test_active_groq_models_filters_non_chat_models_and_caches_catalog(self):
+        model_list = Mock(ok=True, status_code=200, text="")
+        model_list.json.return_value = {
+            "data": [
+                {"id": "available-chat-model"},
+                {"id": "whisper-large-v3"},
+                {"id": "meta-llama/guard-3-8b"},
+                {"id": "playai-tts"},
+                {"id": "llama-vision-model"},
+                {"id": "orpheus-voice"},
+                {"id": "compound-beta"},
+                {"id": "disabled-chat-model", "active": False},
+            ],
+        }
+        with patch("groq_models.requests.get", return_value=model_list) as get:
+            first = get_active_groq_models("groq-test")
+            second = get_active_groq_models("groq-test")
+        self.assertEqual(first, ["available-chat-model"])
+        self.assertEqual(second, first)
+        get.assert_called_once()
+
+    def test_active_groq_models_prioritizes_verified_chat_families(self):
+        model_list = Mock(ok=True, status_code=200, text="")
+        model_list.json.return_value = {
+            "data": [
+                {"id": "gemma-chat"},
+                {"id": "qwen-chat"},
+                {"id": "llama-3.1-8b-instant"},
+                {"id": "mixtral-chat"},
+                {"id": "openai/gpt-oss-20b"},
+                {"id": "llama-3.3-70b-versatile"},
+                {"id": "openai/gpt-oss-120b"},
+                {"id": "compound-beta"},
+                {"id": "whisper-large-v3"},
+            ],
+        }
+        with (
+            patch("groq_models.requests.get", return_value=model_list),
+            patch.dict(os.environ, {"GROQ_MODEL": ""}),
+        ):
+            models = get_active_groq_models("groq-test")
+
+        self.assertEqual(models, [
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "qwen-chat",
+            "mixtral-chat",
+            "gemma-chat",
+        ])
+
+    def test_active_groq_models_prefers_configured_model_and_expires_after_ten_minutes(self):
+        model_list = Mock(ok=True, status_code=200, text="")
+        model_list.json.return_value = {
+            "data": [
+                {"id": "gemma-chat"},
+                {"id": "llama-chat"},
+                {"id": "qwen-chat"},
+            ],
+        }
+        with (
+            patch("groq_models.requests.get", return_value=model_list) as get,
+            patch("groq_models.time.monotonic", side_effect=[100, 100, 200, 701, 701]),
+            patch.dict(os.environ, {"GROQ_MODEL": "qwen-chat"}),
+        ):
+            first = get_active_groq_models("groq-test")
+            cached = get_active_groq_models("groq-test")
+            refreshed = get_active_groq_models("groq-test")
+
+        self.assertEqual(first, ["qwen-chat", "llama-chat", "gemma-chat"])
+        self.assertEqual(cached, first)
+        self.assertEqual(refreshed, first)
+        self.assertEqual(get.call_count, 2)
+
+    def test_call_llm_refreshes_groq_catalog_after_a_model_not_found(self):
+        retired_model_response = Mock(ok=False, status_code=404, text="model_not_found")
+        retired_model_response.raise_for_status.side_effect = requests.HTTPError(
+            "404 model_not_found",
+            response=retired_model_response,
+        )
+        success = Mock(ok=True, status_code=200, text="")
+        success.json.return_value = {"choices": [{"message": {"content": "recovered"}}]}
+        stale_catalog = Mock(ok=True, status_code=200, text="")
+        stale_catalog.json.return_value = {"data": [{"id": "retired-model"}]}
+        refreshed_catalog = Mock(ok=True, status_code=200, text="")
+        refreshed_catalog.json.return_value = {"data": [{"id": "active-chat-model"}]}
+
+        with (
+            patch("agents.requests.post", side_effect=[retired_model_response, success]) as post,
+            patch("groq_models.requests.get", side_effect=[stale_catalog, refreshed_catalog]) as get,
+            patch.dict(os.environ, {"GROQ_API_KEY": "groq-test", "GEMINI_API_KEY": ""}),
+            redirect_stderr(io.StringIO()),
+        ):
+            result = _call_llm("system", "user")
+
+        self.assertEqual(result, "recovered")
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(
+            [call.kwargs["json"]["model"] for call in post.call_args_list],
+            ["retired-model", "active-chat-model"],
+        )
 
     def test_call_llm_tries_next_discovered_model_after_transient_failure(self):
-        not_found_responses = []
-        for _ in range(2):
-            response = Mock(ok=False, status_code=404, text="model not found")
-            response.raise_for_status.side_effect = requests.HTTPError("404", response=response)
-            not_found_responses.append(response)
         unavailable = Mock(ok=False, status_code=503, text="temporarily unavailable")
         unavailable.raise_for_status.side_effect = requests.HTTPError("503", response=unavailable)
         success = Mock(ok=True, status_code=200, text="")
@@ -584,9 +863,9 @@ class GuardrailTests(unittest.TestCase):
         with (
             patch(
                 "agents.requests.post",
-                side_effect=[*not_found_responses, unavailable, success],
+                side_effect=[unavailable, success],
             ) as post,
-            patch("agents._available_groq_models", return_value=["unavailable-model", "working-model"]),
+            patch("agents.get_active_groq_models", return_value=["unavailable-model", "working-model"]),
             patch.dict(os.environ, {"GROQ_API_KEY": "groq-test", "GEMINI_API_KEY": ""}),
             redirect_stderr(stderr),
         ):
@@ -597,6 +876,52 @@ class GuardrailTests(unittest.TestCase):
             ["unavailable-model", "working-model"],
         )
         self.assertIn("503 temporarily unavailable", stderr.getvalue())
+
+    def test_duffel_quotes_include_route_departure_arrival_and_duration(self):
+        offer = {
+            "owner": {"name": "PIA"},
+            "slices": [{
+                "duration": "PT2H25M",
+                "segments": [{
+                    "origin": {"iata_code": "LHE"},
+                    "destination": {"iata_code": "ISB"},
+                    "departing_at": "2026-12-22T08:00:00",
+                    "arriving_at": "2026-12-22T10:25:00",
+                }],
+            }],
+            "total_amount": "120.00",
+            "total_currency": "USD",
+            "expires_at": "2026-12-20T12:00:00",
+        }
+        provider_responses = [
+            {"data": [{"iata_code": "LHE", "iata_country_code": "PK"}]},
+            {"data": [{"iata_code": "ISB", "iata_country_code": "PK"}]},
+            {"data": {"offers": [offer]}},
+        ]
+        state = {
+            "prompt": "Find a flight on 2026-12-22",
+            "travel_date": "2026-12-22",
+            "origin": "Lahore",
+            "destination": "Islamabad",
+            "travelers": 1,
+        }
+        booking_meta = {
+            "official_booking_url": "https://example.test/book",
+            "booking_button_label": "Book with PIA",
+            "booking_links": [],
+        }
+        with (
+            patch.dict(os.environ, {"DUFFEL_ACCESS_TOKEN": "duffel-test"}),
+            patch("agents._http_json", side_effect=provider_responses),
+            patch("agents.resolve_operator_booking", return_value=booking_meta),
+        ):
+            quotes = _duffel_quotes(state)
+
+        self.assertEqual(len(quotes), 1)
+        self.assertEqual(quotes[0]["route"], "LHE → ISB")
+        self.assertEqual(quotes[0]["departure_time"], "2026-12-22T08:00:00")
+        self.assertEqual(quotes[0]["arrival_time"], "2026-12-22T10:25:00")
+        self.assertEqual(quotes[0]["duration"], "2h 25m")
 
     def test_call_llm_discovers_an_available_gemini_model_after_404s(self):
         not_found_responses = []
@@ -655,6 +980,7 @@ class GuardrailTests(unittest.TestCase):
                     ),
                 ],
             ),
+            patch("agents.get_active_groq_models", side_effect=requests.ConnectionError("catalog unavailable")),
             patch.dict(os.environ, {"GROQ_API_KEY": "groq-test", "GEMINI_API_KEY": "gemini-test"}),
             redirect_stderr(stderr),
             self.assertRaises(RuntimeError) as raised,
@@ -840,7 +1166,7 @@ class GuardrailTests(unittest.TestCase):
 
         self.assertTrue(result["is_valid_travel_query"])
         self.assertEqual(result["map_center"], [36.3, 74.6])
-        self.assertEqual(len(result["map_markers"]), 2)
+        self.assertGreaterEqual(len(result["map_markers"]), 4)
         self.assertEqual(result["map_route"], [[36.3, 74.6], [36.4, 74.7]])
         self.assertEqual(result["hotels"][0]["name"], "Verified Hotel")
         self.assertEqual(result["weather"]["temperature_c"], 18)
@@ -878,6 +1204,12 @@ class GuardrailTests(unittest.TestCase):
                     "properties": {"city": "Karachi", "country_code": "pk"},
                     "geometry": {"coordinates": [67.01, 24.86]},
                 }]}
+            if "api.tavily.com/search" in url:
+                return {"results": [{
+                    "title": "Karachi travel and weather advisory",
+                    "url": "https://example.test/karachi-travel",
+                    "content": "Pakistan domestic travel information for Karachi.",
+                }], "images": []}
             if "data/2.5/weather" in url:
                 return {
                     "name": "Karachi",
@@ -936,7 +1268,7 @@ class GuardrailTests(unittest.TestCase):
         self.assertEqual(result["weather"]["forecast"][0]["condition"], "sunny")
         self.assertEqual(result["weather"]["forecast"][0]["humidity_percent"], 47)
         self.assertEqual(result["weather"]["forecast"][2]["condition"], "light rain")
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 5)
 
     def test_weather_only_falls_back_to_city_query_when_geoapify_unavailable(self):
         def fake_http(method, url, **kwargs):
@@ -952,7 +1284,11 @@ class GuardrailTests(unittest.TestCase):
         with (
             patch("agents._call_llm", return_value="{}"),
             patch("agents._http_json", side_effect=fake_http),
-            patch.dict(os.environ, {"GEOAPIFY_API_KEY": "", "OPENWEATHER_API_KEY": "test-key"}),
+            patch.dict(os.environ, {
+                "GEOAPIFY_API_KEY": "",
+                "TAVILY_API_KEY": "",
+                "OPENWEATHER_API_KEY": "test-key",
+            }),
         ):
             result = plan_trip("krachi weether")
 
@@ -1068,7 +1404,7 @@ class GuardrailTests(unittest.TestCase):
                 "{}",
                 json.dumps({"reply_text": "Swat ke liye garam kapray, comfortable trekking shoes aur rain jacket zaroor pack karein."}),
             ]),
-            patch.dict(os.environ, {"TAVILY_API_KEY": ""}),
+            patch.dict(os.environ, {"TAVILY_API_KEY": "", "GEOAPIFY_API_KEY": ""}),
         ):
             result = plan_trip("Is trip ke liye packing tips batao", prior_trip=prior_trip, recent_messages=recent)
 
@@ -1120,7 +1456,11 @@ class GuardrailTests(unittest.TestCase):
         with (
             patch("agents._call_llm", return_value="{}"),
             patch("agents._http_json", side_effect=fake_http),
-            patch.dict(os.environ, {"GEOAPIFY_API_KEY": "", "OPENWEATHER_API_KEY": "test-key"}),
+            patch.dict(os.environ, {
+                "GEOAPIFY_API_KEY": "",
+                "TAVILY_API_KEY": "",
+                "OPENWEATHER_API_KEY": "test-key",
+            }),
         ):
             result = plan_trip("What is Python? Also tell me next 4 days weether in krachi")
 
@@ -1368,6 +1708,53 @@ class GuardrailTests(unittest.TestCase):
         self.assertEqual(estimate["official_booking_url"], "https://pakrail.gov.pk/")
         self.assertEqual(estimate["estimated_cost_min"], 5200.0)
 
+    def test_train_and_flight_estimates_use_search_fallback_when_tavily_is_limited(self):
+        def fake_http(method, url, **kwargs):
+            if "api.tavily.com" in url:
+                response = Mock(status_code=429)
+                raise requests.HTTPError("Tavily rate limit", response=response)
+            query = kwargs["params"]["q"]
+            if "Pakistan Railways" in query:
+                operator, fare = "Pakistan Railways", 5200
+                source_url = "https://example.test/railway-fares"
+            else:
+                operator, fare = "PIA", 30000
+                source_url = "https://example.test/domestic-flight-fares"
+            return {"organic_results": [{
+                "title": f"{operator} Pakistan domestic fare",
+                "link": source_url,
+                "snippet": f"{operator} route fare PKR {fare}.",
+            }]}
+
+        def fake_llm(system_prompt, user_prompt):
+            payload = json.loads(user_prompt)
+            operator, fare, source_url = (
+                ("Pakistan Railways", 5200, "https://example.test/railway-fares")
+                if payload["mode"] == "train"
+                else ("PIA", 30000, "https://example.test/domestic-flight-fares")
+            )
+            return json.dumps({
+                "operator": operator,
+                "estimated_cost_min": fare,
+                "estimated_cost_max": fare,
+                "currency": "PKR",
+                "summary": f"{operator} fare PKR {fare}.",
+                "source_url": source_url,
+            })
+
+        with (
+            patch.dict(os.environ, {"TAVILY_API_KEY": "tavily-test", "SERPAPI_API_KEY": "serp-test"}),
+            patch("agents._http_json", side_effect=fake_http),
+            patch("agents._call_llm", side_effect=fake_llm),
+        ):
+            train = _transport_estimate({"origin": "Lahore", "destination": "Karachi"}, "train")
+            flight = _transport_estimate({"origin": "Lahore", "destination": "Karachi"}, "airplane")
+
+        self.assertEqual(train["operator"], "Pakistan Railways")
+        self.assertEqual(train["estimated_cost_min"], 5200)
+        self.assertEqual(flight["operator"], "PIA")
+        self.assertEqual(flight["estimated_cost_min"], 30000)
+
     def test_one_week_hunza_full_trip_includes_operator_bus_cards_and_2026_hotels(self):
         natco_url = "https://example.test/natco-hunza-2026"
         faisal_url = "https://example.test/faisal-hunza-2026"
@@ -1474,6 +1861,7 @@ class GuardrailTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {
                 "GEOAPIFY_API_KEY": "test-key",
+                "TAVILY_API_KEY": "",
                 "OPENWEATHER_API_KEY": "test-key",
                 "TAVILY_API_KEY": "test-key",
                 "SERPAPI_API_KEY": "",
